@@ -5,12 +5,30 @@
 # management — and adds exactly three things on top: a dynamic
 # address+health source per configured peer (via the exec-probe contract,
 # docs/providers.md §6.2), a precise drift detector, and non-interactive
-# headless reprovisioning from a setup-key secret.
+# headless reprovisioning, ESCALATING through two distinct repair actions
+# rather than jumping straight to the most destructive one.
 #
 # This is the concrete fix for the incident that motivated nixnet: local
 # NetBird identity state going empty/stale and the daemon silently falling
 # back to a default management endpoint. See §7.4 "the concrete incident
 # fix" for the exact drift definition this module checks.
+#
+# REPROVISION ESCALATION ORDER (root-caused 2026-07-25, production peer
+# fork): reprovisionScript below tries a PLAIN `netbird up
+# --management-url ...` (no setup key) FIRST. An already-enrolled peer
+# whose local identity (config.json/state.json) is intact but merely
+# drifted to the wrong management URL or lost its connection reattaches to
+# its SAME already-registered peer object this way -- no new identity, no
+# server-side side effects. Only if that fails does the script fall back
+# to `--setup-key` re-enrollment, which is what the incident this module
+# was built for actually needs (local state genuinely absent/corrupt).
+# Getting this order backwards -- unconditionally re-keying on ANY drift,
+# including a merely-disconnected-but-intact daemon -- mints a brand-new
+# peer server-side and orphans the original one, along with whatever
+# routes it was advertising. That exact failure happened in production the
+# first time this module's setup-key secret went from a placeholder to a
+# real value: a peer forked from its stable identity to a freshly-minted
+# duplicate, silently orphaning the LAN route the original peer advertised.
 #
 # Like modules/core.nix, this file is shared verbatim between
 # nixosModules.netbird-provider and systemManagerModules.netbird-provider.
@@ -61,7 +79,7 @@ let
   mkAddressProbe = peerName: peerCfg:
     pkgs.writeShellApplication {
       name = "nixnet-netbird-address-probe-${peerName}";
-      runtimeInputs = [ pkgs.netbird pkgs.jq ];
+      runtimeInputs = [ pkgs.netbird pkgs.jq pkgs.iproute2 ];
       text = ''
         set -euo pipefail
 
@@ -92,26 +110,30 @@ let
           rm -f "$drift_count_file"
         }
 
-        if [ ! -s /var/lib/netbird/config.json ]; then
-          fail_drift_shaped
-        fi
-        if ! ${pkgs.jq}/bin/jq -e . /var/lib/netbird/config.json >/dev/null 2>&1; then
-          fail_drift_shaped
-        fi
-
+        # Query the daemon over its control socket rather than reading
+        # /var/lib/netbird/config.json directly -- that file (and its
+        # parent dir) is root-only (0600/0700, real private-key material,
+        # and deliberately NOT group-readable even by the "netbird" group
+        # nixnetd's DynamicUser joins), so a direct read here would always
+        # fail-closed for this unprivileged process regardless of whether
+        # netbird itself is actually healthy. The control socket is
+        # world-accessible (srw-rw-rw-) by netbird's own design specifically
+        # so unprivileged clients like this one can query status -- and it's
+        # a strictly more accurate signal anyway (an empty/unparseable
+        # response means the daemon itself isn't answering, which is the
+        # same "no usable state" case the old file check was trying to
+        # detect).
         status_json=$(netbird status --json 2>/dev/null || echo '{}')
-
-        mgmt_url=$(echo "$status_json" | ${pkgs.jq}/bin/jq -r '.managementState.url // .management.url // empty' 2>/dev/null || true)
-        if [ -n "$mgmt_url" ] && [ "$mgmt_url" != "${cfg.managementUrl}" ]; then
-          # Management-URL mismatch: the single check that catches a
-          # daemon that silently re-enrolled against the wrong (e.g. a
-          # tool's public default) endpoint after local state was wiped --
-          # every OTHER signal on such a daemon looks healthy.
+        if [ "$status_json" = "{}" ] || ! echo "$status_json" | ${pkgs.jq}/bin/jq -e . >/dev/null 2>&1; then
           fail_drift_shaped
         fi
 
-        needs_login=$(echo "$status_json" | ${pkgs.jq}/bin/jq -r 'if (.managementState.connected == false) or (.needsLogin == true) then "yes" else "no" end' 2>/dev/null || echo "yes")
-        if [ "$needs_login" = "yes" ]; then
+        ${identityHealthCheckBash "${pkgs.jq}/bin/jq" cfg.managementUrl}
+        if [ "$mgmt_healthy" = "no" ]; then
+          # Identity/management-channel problem: enrolled against the wrong
+          # endpoint, or the management connection is down. Every OTHER
+          # signal on such a daemon can still look healthy -- this is
+          # exactly what drift detection exists to catch.
           fail_drift_shaped
         fi
 
@@ -126,7 +148,7 @@ let
         ok_reachable
 
         peer_entry=$(echo "$status_json" | ${pkgs.jq}/bin/jq -c --arg name "${peerName}" \
-          '(.peers // [])[] | select(.fqdn == $name or .hostName == $name or (.fqdn | tostring | startswith($name)))' 2>/dev/null | head -n1 || true)
+          '(.peers.details // [])[] | select(.fqdn == $name or .hostName == $name or (.fqdn | tostring | startswith($name)))' 2>/dev/null | head -n1 || true)
 
         connected="false"
         discovered_addr=""
@@ -149,6 +171,34 @@ let
       '';
     };
 
+  # Shared identity/management-health check, used identically by the
+  # exec-probe, drift-check, and reprovision scripts below -- factored out
+  # 2026-07-25 after the same check was found duplicated AND independently
+  # buggy in three separate places. Sets $mgmt_url/$mgmt_connected/
+  # $mgmt_healthy ("yes"/"no") in the caller's shell; the caller decides
+  # what "not healthy" means in its own context (probe failure vs
+  # drift-check log line vs reprovision precondition).
+  #
+  # netbird v0.74.3's `status --json` has NO `.managementState` object and
+  # NO `.needsLogin` field at all -- confirmed directly against a live
+  # daemon. The real fields are `.management.url` (which ALWAYS carries an
+  # explicit port, e.g. "https://host:443", even when the configured
+  # managementUrl has none -- the naive exact-string comparison this
+  # replaced produced a false "drift-shaped failure" on a genuinely healthy,
+  # correctly-enrolled connection) and `.management.connected` (boolean).
+  identityHealthCheckBash = jqBin: expectedUrl: ''
+    mgmt_url=$(echo "$status_json" | ${jqBin} -r '.management.url // empty' 2>/dev/null || true)
+    mgmt_url_no_port="''${mgmt_url%:*}"
+    mgmt_connected=$(echo "$status_json" | ${jqBin} -r '.management.connected // false' 2>/dev/null || echo false)
+    mgmt_healthy=yes
+    if [ -n "$mgmt_url" ] && [ "$mgmt_url_no_port" != "${expectedUrl}" ]; then
+      mgmt_healthy=no
+    fi
+    if [ "$mgmt_connected" != "true" ]; then
+      mgmt_healthy=no
+    fi
+  '';
+
   driftCheckScript = pkgs.writeShellApplication {
     name = "nixnet-netbird-drift-check";
     runtimeInputs = [ pkgs.netbird pkgs.jq pkgs.iproute2 ];
@@ -159,24 +209,23 @@ let
 
       drift=0
 
-      if [ ! -s /var/lib/netbird/config.json ]; then
-        echo "nixnet-netbird-drift-check: config.json missing or empty"
-        drift=1
-      elif ! jq -e . /var/lib/netbird/config.json >/dev/null 2>&1; then
-        echo "nixnet-netbird-drift-check: config.json is not valid JSON"
+      # Query over the control socket (world-accessible by netbird's own
+      # design), not by reading /var/lib/netbird/config.json directly --
+      # that file and its parent dir are root-only, deliberately not
+      # group-readable even by the "netbird" group this feature's other
+      # units join. See identityHealthCheckBash's comment for the full
+      # reasoning; same fix applied here for consistency and because this
+      # unit's own privilege level shouldn't matter to correctness.
+      status_json=$(netbird status --json 2>/dev/null || echo '{}')
+      if [ "$status_json" = "{}" ] || ! echo "$status_json" | jq -e . >/dev/null 2>&1; then
+        echo "nixnet-netbird-drift-check: daemon not responding on its control socket"
         drift=1
       fi
 
       if [ "$drift" -eq 0 ]; then
-        status_json=$(netbird status --json 2>/dev/null || echo '{}')
-        mgmt_url=$(echo "$status_json" | jq -r '.managementState.url // .management.url // empty' 2>/dev/null || true)
-        if [ -n "$mgmt_url" ] && [ "$mgmt_url" != "${cfg.managementUrl}" ]; then
-          echo "nixnet-netbird-drift-check: management URL mismatch (enrolled against $mgmt_url, expected ${cfg.managementUrl})"
-          drift=1
-        fi
-        needs_login=$(echo "$status_json" | jq -r 'if (.managementState.connected == false) or (.needsLogin == true) then "yes" else "no" end' 2>/dev/null || echo "yes")
-        if [ "$needs_login" = "yes" ]; then
-          echo "nixnet-netbird-drift-check: NeedsLogin or management channel disconnected"
+        ${identityHealthCheckBash "jq" cfg.managementUrl}
+        if [ "$mgmt_healthy" = "no" ]; then
+          echo "nixnet-netbird-drift-check: management URL mismatch or management channel disconnected (url=$mgmt_url, expected ${cfg.managementUrl})"
           drift=1
         fi
         if ! ip link show netbird0 >/dev/null 2>&1 && ! ip link show wt0 >/dev/null 2>&1; then
@@ -201,7 +250,7 @@ let
 
   reprovisionScript = pkgs.writeShellApplication {
     name = "nixnet-netbird-reprovision";
-    runtimeInputs = [ pkgs.netbird pkgs.jq pkgs.util-linux pkgs.coreutils ];
+    runtimeInputs = [ pkgs.netbird pkgs.jq pkgs.util-linux pkgs.coreutils pkgs.iproute2 ];
     text = ''
       set -euo pipefail
 
@@ -228,17 +277,15 @@ let
       fi
 
       # Re-confirm drift is still present before acting on what may be a
-      # stale trigger.
+      # stale trigger. Socket-based, not a direct config.json read -- see
+      # identityHealthCheckBash's comment for why.
       drift_still_present=0
-      if [ ! -s /var/lib/netbird/config.json ]; then
-        drift_still_present=1
-      elif ! jq -e . /var/lib/netbird/config.json >/dev/null 2>&1; then
+      status_json=$(netbird status --json 2>/dev/null || echo '{}')
+      if [ "$status_json" = "{}" ] || ! echo "$status_json" | jq -e . >/dev/null 2>&1; then
         drift_still_present=1
       else
-        status_json=$(netbird status --json 2>/dev/null || echo '{}')
-        mgmt_url=$(echo "$status_json" | jq -r '.managementState.url // .management.url // empty' 2>/dev/null || true)
-        needs_login=$(echo "$status_json" | jq -r 'if (.managementState.connected == false) or (.needsLogin == true) then "yes" else "no" end' 2>/dev/null || echo "yes")
-        if { [ -n "$mgmt_url" ] && [ "$mgmt_url" != "${cfg.managementUrl}" ]; } || [ "$needs_login" = "yes" ]; then
+        ${identityHealthCheckBash "jq" cfg.managementUrl}
+        if [ "$mgmt_healthy" = "no" ]; then
           drift_still_present=1
         fi
       fi
@@ -250,6 +297,62 @@ let
 
       echo "$now" > "$last_attempt_file"
 
+      # Polls `netbird status --json` until management reports connected +
+      # the mesh interface exists, or the given deadline (an epoch second,
+      # ALWAYS computed fresh right before the call -- reusing a deadline
+      # left over from an earlier step in this same run would silently
+      # starve whichever step runs second) passes. Prints "true"/"false".
+      connect_wait() {
+        local deadline_epoch="$1" connected="false"
+        while [ "$(date +%s)" -lt "$deadline_epoch" ]; do
+          st=$(netbird status --json 2>/dev/null || echo '{}')
+          mgmt_connected=$(echo "$st" | jq -r '.management.connected // false')
+          if [ "$mgmt_connected" = "true" ] && { ip link show netbird0 >/dev/null 2>&1 || ip link show wt0 >/dev/null 2>&1; }; then
+            connected="true"
+            break
+          fi
+          sleep 1
+        done
+        echo "$connected"
+      }
+
+      netbird down || true
+
+      # Try a PLAIN reconnect first -- no setup key. If this daemon already
+      # has a valid local peer identity (config.json/state.json intact) but
+      # merely drifted to the wrong management URL or lost its connection,
+      # this alone reattaches it to the SAME already-registered peer object
+      # -- no new identity, no new peer minted server-side. Only fall back
+      # to --setup-key re-enrollment (below) if this genuinely fails: that
+      # is the real signal that local state is absent/corrupt, the actual
+      # incident this module was built to recover from (see the file
+      # header). Getting this order backwards is exactly what forked a live
+      # peer's identity in production: an already-enrolled daemon that was
+      # merely management-disconnected got unconditionally re-keyed,
+      # minting a brand-new peer server-side and orphaning the original one
+      # -- along with whatever routes it advertised.
+      #
+      # `timeout` wraps BOTH `netbird up` invocations below (not just the
+      # connect-wait polling after them): a peer with genuinely no local
+      # identity may fall through to an interactive/SSO device-auth flow
+      # instead of failing fast, which would otherwise hang this headless,
+      # lock-held script indefinitely.
+      plain_reconnect_ok="false"
+      if timeout ${toString cfg.reprovision.connectTimeoutSec} \
+           netbird up --management-url "${cfg.managementUrl}" 2>&1; then
+        plain_deadline=$(( $(date +%s) + ${toString cfg.reprovision.connectTimeoutSec} ))
+        plain_reconnect_ok=$(connect_wait "$plain_deadline")
+      fi
+
+      if [ "$plain_reconnect_ok" = "true" ]; then
+        rm -f /run/nixnet/reprovision/netbird
+        echo "NIXNET_NETBIRD_REPROVISION_SUCCEEDED method=plain-reconnect"
+        printf '{"result":"succeeded","method":"plain-reconnect","at":"%s"}\n' "$(date -Iseconds)" > "$status_file"
+        exit 0
+      fi
+
+      echo "NIXNET_NETBIRD_REPROVISION_PLAIN_RECONNECT_FAILED falling back to setup-key re-enrollment"
+
       if [ ! -r "${cfg.setupKeyFile}" ]; then
         echo "NIXNET_NETBIRD_REPROVISION_FAILED reason=no-setup-key path=${cfg.setupKeyFile}" >&2
         echo '{"result":"failed","reason":"no-setup-key"}' > "$status_file"
@@ -259,31 +362,23 @@ let
 
       netbird down || true
 
-      if ! netbird up --management-url "${cfg.managementUrl}" \
-                       --setup-key "$setup_key" \
-                       --hostname "${hostname}"; then
+      if ! timeout ${toString cfg.reprovision.connectTimeoutSec} \
+             netbird up --management-url "${cfg.managementUrl}" \
+                         --setup-key "$setup_key" \
+                         --hostname "${hostname}"; then
         echo "NIXNET_NETBIRD_REPROVISION_FAILED reason=netbird-up-failed" >&2
         echo '{"result":"failed","reason":"netbird-up-failed"}' > "$status_file"
         exit 1
       fi
 
-      deadline=$((now + ${toString cfg.reprovision.connectTimeoutSec}))
-      connected="false"
-      while [ "$(date +%s)" -lt "$deadline" ]; do
-        st=$(netbird status --json 2>/dev/null || echo '{}')
-        mgmt_connected=$(echo "$st" | jq -r '.managementState.connected // false')
-        if [ "$mgmt_connected" = "true" ] && { ip link show netbird0 >/dev/null 2>&1 || ip link show wt0 >/dev/null 2>&1; }; then
-          connected="true"
-          break
-        fi
-        sleep 1
-      done
+      setup_deadline=$(( $(date +%s) + ${toString cfg.reprovision.connectTimeoutSec} ))
+      connected=$(connect_wait "$setup_deadline")
 
       rm -f /run/nixnet/reprovision/netbird
 
       if [ "$connected" = "true" ]; then
-        echo "NIXNET_NETBIRD_REPROVISION_SUCCEEDED"
-        printf '{"result":"succeeded","at":"%s"}\n' "$(date -Iseconds)" > "$status_file"
+        echo "NIXNET_NETBIRD_REPROVISION_SUCCEEDED method=setup-key"
+        printf '{"result":"succeeded","method":"setup-key","at":"%s"}\n' "$(date -Iseconds)" > "$status_file"
         exit 0
       else
         echo "NIXNET_NETBIRD_REPROVISION_FAILED reason=timeout-waiting-for-connected" >&2

@@ -255,6 +255,24 @@ impl Engine {
         // completes.
         self.write_status();
 
+        // A host with zero peer groups and zero uplink groups configured
+        // (nixnet enabled ahead of any real config -- a legitimate,
+        // expected state per this daemon's own "resident, ready for
+        // whatever this host resolves outbound in the future" design) has
+        // no transports to spawn, so `handles` is empty here. Without this
+        // guard the join loop below is a no-op and `run` (and therefore
+        // `main`) returns immediately -- a resident daemon silently
+        // exiting 0 in under a second. Under the unit's Restart=always
+        // policy that means an instant crash-loop into start-limit-hit.
+        // Block on the same shutdown signal every transport ticker already
+        // uses, so the daemon behaves identically to the N>0 case: it
+        // stays up, and a future config push (through a config reload,
+        // once that lands) or SIGTERM/SIGINT ends it the normal way.
+        if handles.is_empty() {
+            while !shutdown.wait(Duration::from_secs(3600)) {}
+            return;
+        }
+
         for h in handles {
             let _ = h.join();
         }
@@ -710,6 +728,44 @@ mod tests {
             detail: String::new(),
         });
         g.transports.len() - 1
+    }
+
+    /// Regression test for the 2026-07-25 production incident: a host
+    /// with zero peer groups and zero uplink groups configured (nixnet
+    /// enabled ahead of any real config being pushed -- a legitimate,
+    /// expected state) has no transports to spawn, so `run()`'s terminal
+    /// `for h in handles { h.join(); }` loop was a silent no-op and the
+    /// resident daemon exited cleanly in well under a second instead of
+    /// staying up. Under the unit's `Restart=always` that produced an
+    /// instant crash-loop into `start-limit-hit`. `run()` must now block
+    /// on `shutdown` in the zero-transport case exactly like the N>0
+    /// case does, and return only once `trigger()` is called.
+    #[test]
+    fn run_blocks_on_shutdown_with_zero_transports() {
+        let (eng, _dir) = new_test_engine();
+        let eng = Arc::new(eng);
+        let shutdown = Shutdown::new();
+
+        let eng2 = Arc::clone(&eng);
+        let sd2 = shutdown.clone();
+        let handle = std::thread::spawn(move || eng2.run(sd2));
+
+        // Give run() a moment to reach the (now-blocking) zero-transports
+        // guard. If the bug regresses, run() returns almost instantly and
+        // this assertion is what actually catches it -- without it, the
+        // later join() below would "pass" even on the old, broken
+        // behavior, since triggering shutdown on an already-exited thread
+        // is harmless.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            !handle.is_finished(),
+            "run() returned before shutdown was triggered -- the \
+             zero-transport case is falling through instead of blocking \
+             (regression of the 2026-07-25 fix)"
+        );
+
+        shutdown.trigger();
+        handle.join().expect("run() thread panicked");
     }
 
     /// Exercises the core winner-selection rule: among currently-healthy
