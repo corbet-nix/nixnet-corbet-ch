@@ -178,6 +178,124 @@ design note, and expect more providers in this second, non-transport
 shape over time as more "this can fail and should heal itself"
 candidates show up.
 
+## Owning the networking mechanism itself
+
+Everything above *observes* or *fails over between* connections someone
+else brought up. This repo also ships the modules that bring the
+connections up in the first place — the overlay network, the group
+membership that governs it, the multi-peer gateway that gives services
+their own identities on it, and the public ingress in front of them. None
+of these contribute a peer/uplink transport and none require
+`nixosModules.core`.
+
+- **`nixnet.overlay`** (`modules/overlay.nix`) — turn this host into a
+  NetBird overlay client, optionally the account's routing peer
+  (`advertiseRoutes`), with an external-device confinement rule
+  (`confineExternalRange`/`confineExternalAllow`) closing the blanket
+  forward-accept hole a routing peer otherwise leaves open. Distinct from
+  `nixnet.netbird` (above): that module is about REACHING a specific peer
+  through the failover engine; this one is about THIS host's own overlay
+  membership. A host commonly runs both.
+- **`nixnet.meshGateway`** (`modules/mesh-gateway.nix`) — one process
+  holding N self-hosted-NetBird identities (an embed client per configured
+  peer), L4-forwarding each to a real backend. Gives a service (or a
+  client-less machine) its own overlay address without running its own
+  NetBird client. Owns the systemd/config-rendering mechanism only —
+  `package` is a required option: bring your own build of a program that
+  reads the rendered JSON and speaks NetBird's embed-client library (see
+  the module's own header for why the binary itself is out of scope here).
+- **`nixnet.netbirdGroupReconcile`** (`modules/netbird-group-reconcile.nix`)
+  — keeps NetBird peer→group membership in sync with a declared IP-octet
+  addressing scheme, on a timer, so a group→group ACL grant picks up a
+  peer that enrolls later. Membership-only: never creates/deletes groups
+  or policies. `bands`/`catchAllGroup` are **live NetBird object names** —
+  see the module's own header warning before wiring this in.
+- **`nixnet.netbirdAccessModel`** (`modules/netbird-access-model.nix`) —
+  declares the SHAPE of a NetBird account's access control (which groups
+  exist, which directional policies connect them, which groups receive
+  which routes) as an option surface with assertions, plus a read-only
+  timer that audits the live account against it. Never creates, renames,
+  or deletes anything account-side — same boundary as
+  `netbirdGroupReconcile` above, which it wires into (one host's
+  `internalGroup` feeds `netbirdGroupReconcile.catchAllGroup` as a
+  default, so a group is named exactly once when both are enabled). See
+  the module's own header for the rename-in-place warning and the
+  operator runbook below for the exact ordered steps of a live rename.
+- **`nixnet.ingress`** (`modules/ingress.nix`) — provisions a Cloudflare
+  Tunnel (public hostname → local service ingress) plus an optional
+  host-side DNS reconciler. Companion to `nixnet.cloudflared` (the
+  watchdog, above), not a replacement — point the watchdog's `tunnelUnit`
+  at `"cloudflared-tunnel-${config.nixnet.ingress.tunnelId}"` to watch the
+  tunnel this module provisions.
+- **`lib.svcProxyConfig`** (`lib/svc-proxy-config.nix`) — not a module, a
+  pure function: turns a service registry into a split-horizon in-cluster
+  nginx config + CoreDNS zone, so an in-cluster caller of `<svc>.<zone>`
+  gets the same HTTPS experience as an overlay or public-tunnel caller.
+  Called from a consumer's own flake `outputs` or host config, same as
+  `nixpkgs.lib` itself.
+
+These five modules are NixOS-only for now — each uses at least one
+primitive (`boot.kernel.sysctl`, `networking.firewall.extraCommands`, or
+upstream `services.cloudflared`) outside `system-manager`'s smaller option
+surface (see the `system-manager` section below for that boundary).
+`netbirdAccessModel` itself only touches `systemd.services`/`.timers`
+(so it *could* run on `system-manager`), but it's listed here because it
+has no purpose without the overlay/reconcile mechanism the rest of this
+section brings up.
+
+### Renaming a live group or policy — the operator runbook
+
+`nixnet.netbirdAccessModel` and `nixnet.netbirdGroupReconcile` both
+declare **names**; neither ever calls a rename endpoint (see each
+module's own header). Renaming a group or policy that real policies
+already reference is safe, but only IN PLACE (same object `id`, new
+`name` field) — never "create a new one and delete the old one" (a new
+object gets a new `id`, orphaning every policy/route still pointing at
+the old one). Ordered steps, using a `workers → internal` /
+`workers-mesh → internal-mesh` / `workers-to-external →
+internal-to-external` rename as a worked, illustrative example (substitute your own real
+group/policy names):
+
+1. **Account-side, first:** `PUT` each object's existing `id` with only
+   its `name` field changed — the group, then each policy. This is
+   non-disruptive at every step: every rule/route still resolves the
+   same `id`, so mid-rename traffic behavior does not change at all.
+2. **Then** flip the Nix declaration — `groups.internal` (was
+   `groups.workers`), `policies.internal-mesh.{from,to}` /
+   `policies.internal-to-external.{from,to}` referencing `"internal"`,
+   and `nixnet.netbirdAccessModel.internalGroup = "internal"` — to match.
+   Set `renamedFrom` on the renamed group/policy entries to their old
+   name for one deploy cycle, so the audit (if `audit.enable`) can
+   confirm the old name is actually gone live, then remove `renamedFrom`.
+3. **If `nixnet.netbirdGroupReconcile` is also enabled**, its `bands`/
+   `catchAllGroup` must reference the SAME new names — flipping step 2
+   already does this for `catchAllGroup` if it was relying on
+   `netbirdAccessModel`'s default; a `bands` entry naming the group
+   explicitly needs its own edit.
+
+**What breaks if this runs out of order:**
+
+- **Flipping the Nix declaration BEFORE the account-side rename (step 2
+  before step 1)** is *safe*, just inert: `netbirdGroupReconcile` looks
+  up a group's `id` by matching its CURRENT live `name` — if nothing
+  live is yet named `"internal"`, it logs `WARN: managed group
+  'internal' absent` every tick and changes nothing (by design — it
+  never creates a group). `netbirdAccessModel`'s own assertions still
+  pass (they only check the declaration is internally consistent, never
+  reach the account), and its audit (if enabled) reports every renamed
+  group/policy as "declared, not found live by name" until step 1 lands.
+  Nothing is torn down; the mesh keeps working on the OLD names the
+  whole time.
+- **Doing the account-side rename as "create new + delete old" instead
+  of a `name`-only `PUT`** is the genuinely dangerous order this whole
+  model exists to catch: the new group gets a new `id`, so every
+  existing policy/route rule still lists the OLD (now-deleted) group's
+  `id` — NetBird drops those rule entries to a dangling reference, and
+  the flow that policy was supposed to allow silently stops being
+  allowed (or, for a route, stops being distributed) with no error
+  raised anywhere. This is exactly "a policy referencing a group that
+  does not exist" — always rename in place.
+
 ## Options reference
 
 `nixnet.*` (`modules/core.nix`):
@@ -198,7 +316,7 @@ candidates show up.
 - `daemon.defaultProbe.{intervalMs,timeoutMs,upThreshold,downThreshold}` —
   the single source of truth every transport's own `probe.*` field falls
   back to when not set explicitly (defaults `3000`/`800`/`2`/`3` — ◐
-  reasoned, not measured against a real fleet yet; see
+  reasoned, not measured across real hosts yet; see
   `experiments/README.md` #001).
 - `peers.<name>.hostnames` — names to publish (e.g. `[ "host-b" ]`).
 - `peers.<name>.transports` — list of the shared transport type (below).
@@ -213,6 +331,16 @@ candidates show up.
   question as peers').
 - `uplinks.<name>.publish.routeMetric` (default `true`),
   `.metricBase` (default `100`), `.metricStep` (default `10`).
+- `interfaces.<name>.mac` (default `null`), `.addresses` (an attrset keyed
+  by role, e.g. `{ lan = "192.0.2.10"; }`, default `{ }`) — a FACT table
+  of this host's own NICs, independent of `peers`/`uplinks` (which pick a
+  winner among candidate transports at runtime) and of `enable` (these
+  entries, and their own `assertions`, apply even with the daemon off).
+  This is the table a domain like `nixhost` mirrors defensively
+  (`config.nixnet.interfaces or { }`) rather than hand-declaring its own
+  copy — see `interfaceType`'s comment in `modules/core.nix` for the
+  fact/policy line drawn against `transportType.address` and
+  `netbird-provider`'s `staticOverlayAddress`.
 
 The shared **transport** type (`peers.<name>.transports[]` and
 `uplinks.<name>.transports[]` both use this):
@@ -261,6 +389,89 @@ Every `peers.<name>` referenced under `nixnet.netbird.peers`
 must already exist under `nixnet.peers.<name>` (with its own
 `hostnames`) — the provider only ever *adds* one more transport to that
 peer's list.
+
+`nixnet.overlay.*` (`modules/overlay.nix`):
+
+- `enable`, `managementUrl`, `hostname`, `setupKeyFile` — same shape as
+  `nixnet.netbird`'s equivalents, no defaults (environment-specific).
+- `advertiseRoutes` (default `[ ]`) — LAN CIDRs this peer routes into the
+  overlay; non-empty turns on kernel forwarding + source-NAT for the
+  reverse direction.
+- `confineExternalRange`/`confineExternalAllow` (default `null`/`[ ]`) —
+  restrict an untrusted overlay band to only the LAN hosts it's allowed to
+  reach, everything else dropped.
+- `overlayInterface` (default `"wt0"`, upstream's default tunnel
+  interface name).
+
+`nixnet.meshGateway.*` (`modules/mesh-gateway.nix`):
+
+- `enable`, `package` (required — see the module's own header),
+  `managementUrl`, `apiUrl`, `ageKeyFile`, `setupKeySecret`,
+  `apiTokenSecret` — all environment-specific, no defaults.
+- `setupKeyRuntimeFile`/`apiTokenRuntimeFile` (defaults under
+  `/run/secrets/nixnet-mesh-gateway-*`) — where the unsealed secrets land.
+- `stateDir` (default `/var/lib/nixnet-mesh-gateway`).
+- `peers.<name>.ip`, `.forwards[].{proto,listenPort,dial}` — one entry per
+  overlay identity this gateway holds; `privateKeyFile` is computed
+  internally (`<stateDir>/<name>/private.key`), never set by hand.
+
+`nixnet.netbirdGroupReconcile.*` (`modules/netbird-group-reconcile.nix`):
+
+- `enable`, `apiUrl` (no default), `tokenFile` (defaults to
+  `nixnet.meshGateway.apiTokenRuntimeFile`'s own default — the two modules
+  share one token when both are enabled).
+- `bands[].{min,max,name}` (default `[ ]`) — octet ranges mapped to a
+  **live NetBird group name** each.
+- `catchAllGroup` (required whenever `bands` is non-empty) — the group
+  every reconciled peer joins, except a band named in
+  `excludeFromCatchAll.forBand` (default `null` — every band's members
+  also join the catch-all).
+- `onBootSec` (default `5min`), `interval` (default `10min`).
+
+`nixnet.netbirdAccessModel.*` (`modules/netbird-access-model.nix`):
+
+- `enable`, `internalGroup` (required — must be a key of `groups`; the
+  group meaning "every one of our own peers").
+- `groups.<name>.description` (required), `.renamedFrom` (default
+  `null` — set for one deploy cycle while a rename is in flight; see the
+  runbook above).
+- `policies.<name>.from`/`.to` (both must be keys of `groups`),
+  `.bidirectional` (default `false`), `.enabled` (default `true` —
+  audited but a mismatch is informational-only, see the option's own
+  description), `.renamedFrom` (default `null`), `.description` (default
+  `""`).
+- `routes.<name>.network` (the CIDR the audit matches a live route by —
+  two declared routes must not share one), `.distributeTo` (group names,
+  each must be a key of `groups`), `.description` (default `""`).
+- `audit.enable`, `.apiUrl` (no default), `.tokenFile` (defaults to
+  `nixnet.meshGateway.apiTokenRuntimeFile`'s own default — shared token
+  with the sibling modules), `.onBootSec` (default `5min`), `.interval`
+  (default `15min`).
+- Assertions: `internalGroup` must be a declared group; every
+  policy/route group reference must be declared; no two routes may share
+  a `network`; when `nixnet.netbirdGroupReconcile` is also enabled, every
+  one of its `bands[].name` must be a declared group. Wiring:
+  `nixnet.netbirdGroupReconcile.catchAllGroup` defaults to
+  `internalGroup` whenever both modules are enabled.
+
+`nixnet.ingress.*` (`modules/ingress.nix`):
+
+- `enable`, `tunnelId` (required), `credentialsFile` (default
+  `/run/secrets/cloudflared-credentials.json`).
+- `ingress[].{hostname,service,path}` (default `[ ]`) — this module
+  appends the `http_status:404` catch-all itself.
+- `edgeIpVersion` (default `"auto"`), `transportProtocol` (default
+  `"auto"`).
+- `dnsReconcile.enable`, `.apiTokenFile` (default
+  `/run/secrets/cloudflared-cf-api-token`), `.zone` (required),
+  `.onCalendar` (default `*:0/15`), `.mgmtRecords` (attrset of
+  hostname → internal IP, UPSERTed as proxied=false A-records).
+
+`lib.svcProxyConfig` (`lib/svc-proxy-config.nix`) — a function, not a
+module option tree; called as
+`inputs.nixnet.lib.svcProxyConfig { inherit lib services machines zone proxyClusterIP l4ClusterIpPrefix; }`.
+See the file's own header for the full `services.<name>` input shape and
+the HTTP-vs-L4-direct split it renders.
 
 ## Non-NixOS hosts (via `system-manager`)
 
@@ -327,7 +538,7 @@ in sync.
 
 Fresh project: the engine, both publish backends, and the netbird
 reference provider are implemented for real per the v1 design document,
-but nothing here has run against a real fleet yet. A handful of places
+but nothing here has run across real hosts yet. A handful of places
 where the code necessarily fills a gap or extends the letter of the
 design document are documented explicitly in
 [`docs/providers.md`](docs/providers.md#deviations-from-the-v1-design-document)
