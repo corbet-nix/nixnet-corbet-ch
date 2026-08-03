@@ -117,7 +117,7 @@ nixnet.peers / uplinks
             |
             v
       +------------+
-      |  nixnetd   |   one probe goroutine + ticker per transport
+      |  nixnetd   |   one probe thread + ticker per transport
       +-----+------+
             |
       winner changes?
@@ -191,11 +191,32 @@ of these contribute a peer/uplink transport and none require
 - **`nixnet.overlay`** (`modules/overlay.nix`) — turn this host into a
   NetBird overlay client, optionally the account's routing peer
   (`advertiseRoutes`), with an external-device confinement rule
-  (`confineExternalRange`/`confineExternalAllow`) closing the blanket
+  (`confineExternalRanges`/`confineExternalAllow`) closing the blanket
   forward-accept hole a routing peer otherwise leaves open. Distinct from
   `nixnet.netbird` (above): that module is about REACHING a specific peer
   through the failover engine; this one is about THIS host's own overlay
   membership. A host commonly runs both.
+
+  Its packet-path rules live in an nftables table this module **owns**
+  (`inet nixnet-overlay`), applied by its own unit — not in
+  `networking.firewall.extraCommands`. That matters for more than tidiness:
+  `extraCommands` is honoured by the iptables backend alone, so on an
+  nftables-backed firewall it is an eval error and on a host with
+  `networking.firewall.enable = false` it is discarded **with no error at
+  all**. A deny rule that can silently not exist is not a deny rule. Because
+  nftables lets several tables hook the same point and runs them all, this
+  table coexists with the nixpkgs firewall (either backend), a third-party
+  nftables ruleset, and NetBird's own tables, without any of them knowing it
+  is there. `nixnet.overlay.ruleset` is the rendered text, read-only, so you
+  can `nix eval` exactly what a host will load before it loads it.
+
+  Confinement is per address family and `confineExternalRanges` is a list:
+  a confined v4 source range cannot match v6 packets, so confining an
+  advertised v6 prefix takes its own v6 entry. Declaring one without the
+  other is an assertion error rather than a quietly unreachable rule — and
+  IPv6 forwarding is only enabled when a v6 prefix is actually advertised,
+  since turning on a forwarding plane this module writes no rules for is
+  worse than leaving it off.
 - **`nixnet.meshGateway`** (`modules/mesh-gateway.nix`) — one process
   holding N self-hosted-NetBird identities (an embed client per configured
   peer), L4-forwarding each to a real backend. Gives a service (or a
@@ -307,12 +328,11 @@ group/policy names):
   `/var/lib/nixnet-hosts/hosts` — under `/var/lib`, not `runtimeDir`:
   `/run` is a fresh, empty tmpfs on every boot, so a symlink chain ending
   there can never resolve before something has (re)created it *this
-  specific boot* — see the `system-manager` note below. Deliberately a
-  sibling of `stateDir`, not nested under it: `nixnetd` runs with
-  `DynamicUser=true`, which relocates `stateDir` under the shared,
-  `0700 root:root` `/var/lib/private/` parent — anything nested there
-  becomes unreadable to every other process on the box, defeating the
-  whole point of `/etc/hosts`).
+  specific boot* — see the `system-manager` note below. A sibling of
+  `stateDir` rather than nested under it, so the file `/etc/hosts`
+  resolves to stays clear of whatever systemd does to `StateDirectory=`;
+  it must be readable by every process on the box, which is the entire
+  point of `/etc/hosts`).
 - `daemon.defaultProbe.{intervalMs,timeoutMs,upThreshold,downThreshold}` —
   the single source of truth every transport's own `probe.*` field falls
   back to when not set explicitly (defaults `3000`/`800`/`2`/`3` — ◐
@@ -369,9 +389,8 @@ The shared **transport** type (`peers.<name>.transports[]` and
   tick, per the [provider contract](docs/providers.md).
 
 `nixnet.netbird.*` (`modules/netbird-provider.nix`) — see
-[Quickstart](#quickstart) for a worked example and
-[`docs/providers.md`](docs/providers.md) §7 for the full drift-detection
-and reprovisioning design:
+[Quickstart](#quickstart) for a worked example and the module's own
+header comment for the full drift-detection and reprovisioning design:
 
 - `enable`, `managementUrl`, `setupKeyFile` (a reusable, non-interactive
   NetBird setup key — sops/agenix-provided, root-readable),
@@ -397,7 +416,7 @@ peer's list.
 - `advertiseRoutes` (default `[ ]`) — LAN CIDRs this peer routes into the
   overlay; non-empty turns on kernel forwarding + source-NAT for the
   reverse direction.
-- `confineExternalRange`/`confineExternalAllow` (default `null`/`[ ]`) —
+- `confineExternalRanges`/`confineExternalAllow` (default `[ ]`/`[ ]`) —
   restrict an untrusted overlay band to only the LAN hosts it's allowed to
   reach, everything else dropped.
 - `overlayInterface` (default `"wt0"`, upstream's default tunnel
@@ -502,9 +521,15 @@ correctly with no action needed from a consumer.
 
 ## Security
 
-`nixnetd` runs as `DynamicUser`, `NoNewPrivileges`,
-`ProtectSystem = "strict"`, with `RuntimeDirectory`/`StateDirectory`
-scoped to exactly `/run/nixnet` and `/var/lib/nixnet`. It is granted
+`nixnetd` runs as a dedicated `nixnetd` system user — never `root`, and
+deliberately **not** `DynamicUser`: the daemon has to own the hosts file
+it atomically renames over, and a per-boot-random dynamic UID owns
+neither that file nor its directory, so every publish fails with `EPERM`
+(POSIX restricts `rename(2)` over an existing file to its owner, the
+directory's owner, or a privileged process). It runs with
+`NoNewPrivileges`, `ProtectSystem = "strict"`, and
+`RuntimeDirectory`/`StateDirectory` scoped to exactly `/run/nixnet` and
+`/var/lib/nixnet`. It is granted
 `CAP_NET_ADMIN` only if some uplink has `publish.routeMetric = true`
 (the common case), and `CAP_NET_RAW` only if some transport uses
 `probe.method = "icmp"` or `probe.bindToInterface = true`. A peers-only
@@ -536,15 +561,35 @@ in sync.
 
 ## Status
 
-Fresh project: the engine, both publish backends, and the netbird
-reference provider are implemented for real per the v1 design document,
-but nothing here has run across real hosts yet. A handful of places
-where the code necessarily fills a gap or extends the letter of the
-design document are documented explicitly in
-[`docs/providers.md`](docs/providers.md#deviations-from-the-v1-design-document)
-rather than left implicit. Values marked ◐ above are reasoned, not
-measured; `experiments/README.md` tracks what still needs measuring
-against a real deployment.
+**Running in production**, across several hosts and both backends (NixOS
+and `system-manager`). The engine, both publish backends, and the netbird
+reference provider are complete implementations rather than stubs, and
+the networking-ownership modules above manage a real overlay, a real
+mesh gateway and real public ingress day to day.
+
+That deployment is also where the sharpest bugs have come from — the ones
+no amount of eval-time checking finds, because they are facts about a
+running kernel and a running systemd rather than about what Nix evaluates
+to. Three, so far: the daemon's own process identity versus the hosts
+file it must rename over; a secret-unseal that raced the mount holding
+its key and hard-failed the mesh gateway until a human intervened; and a
+restart publishing nothing at all, because publishing was wired only to
+*winner changes* and a settled fleet has none. Each landed with a
+regression check — a unit test or an eval-time assertion — next to the
+fix.
+
+Calibrate accordingly before adopting:
+
+- Values marked ◐ above are **reasoned, not measured**.
+  `experiments/README.md` is the open ledger of exactly which ones still
+  need real numbers behind them.
+- The **peer/`/etc/hosts` half is far better exercised than the
+  uplink/route-metric half**, which has had comparatively little real
+  exposure. Treat uplink failover as the less-proven surface.
+- Places where the code fills a gap the option surface didn't pin down
+  are documented explicitly in
+  [`docs/providers.md`](docs/providers.md#documented-deviations-and-judgment-calls)
+  rather than left implicit.
 
 ## Non-goals (v1)
 
