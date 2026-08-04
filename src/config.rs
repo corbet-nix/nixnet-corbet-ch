@@ -132,6 +132,19 @@ impl Hysteresis {
     }
 }
 
+/// STALE-2's bound, per peer. Absent/`null` means unbounded -- the
+/// eleven-day leak this option exists to close, kept as the DEFAULT only
+/// because no measurement justifies a number and inventing one would be
+/// worse than making the operator choose. `modules/core.nix` warns at eval
+/// time when it is left unset, so nobody arrives here by accident.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LastKnownGood {
+    /// How long a last-known-good address may keep being published after
+    /// the last successful probe that confirmed it. `None` == forever.
+    pub max_age_sec: Option<i64>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Peer {
@@ -139,6 +152,7 @@ pub struct Peer {
     pub transports: Vec<Transport>,
     pub hysteresis: Hysteresis,
     pub on_all_down: String,
+    pub last_known_good: LastKnownGood,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -313,12 +327,45 @@ impl Config {
                     name, ON_ALL_DOWN_LAST_KNOWN_GOOD, ON_ALL_DOWN_UNPUBLISH, p.on_all_down
                 ));
             }
+            // A zero or negative bound is not "expire immediately" -- that
+            // is what `onAllDown = "unpublish"` is for, and reading it as
+            // such here would silently turn a typo into a policy change on
+            // the one path whose whole job is to keep a name resolving.
+            // The Nix type (`ints.positive`) already rejects it; this is
+            // the same check for the hand-written-config.json path.
+            if let Some(v) = p.last_known_good.max_age_sec {
+                if v <= 0 {
+                    return Err(format!(
+                        "peer \"{}\": lastKnownGood.maxAgeSec must be positive (got {}); \
+                         use onAllDown = \"{}\" to withdraw immediately",
+                        name, v, ON_ALL_DOWN_UNPUBLISH
+                    ));
+                }
+            }
         }
 
         let mut uplink_names: Vec<&String> = self.uplinks.keys().collect();
         uplink_names.sort();
         for name in uplink_names {
             let u = &self.uplinks[name];
+            // TF-3 requires that no two transports of a subject share a
+            // metric, and that the winner's is the lowest. Both are
+            // delivered by spacing the ranking `metricStep` apart, which
+            // only orders anything if the step is positive: at zero every
+            // transport lands on `metricBase` -- N equal-cost defaults the
+            // kernel chooses between on its own -- and a negative step
+            // inverts the ranking, publishing the least preferred transport
+            // as the cheapest route. `apply_defaults` has already turned an
+            // omitted (zero) step into the default by this point, so this
+            // rejects only a value someone wrote down.
+            if u.publish.route_metric && u.publish.metric_step <= 0 {
+                return Err(format!(
+                    "uplink \"{}\": publish.metricStep must be positive (got {}); \
+                     transports sharing a metric are equal-cost default routes, \
+                     and the kernel picks between them",
+                    name, u.publish.metric_step
+                ));
+            }
             for (i, t) in u.transports.iter().enumerate() {
                 if t.interface.is_empty() {
                     return Err(format!(
@@ -376,4 +423,53 @@ fn validate_probe(p: &Probe) -> Result<(), String> {
         return Err("probe.method=exec requires probe.exec".to_string());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load_str(json: &str) -> Result<Config, ConfigError> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, json).unwrap();
+        load(&path)
+    }
+
+    const ONE_UPLINK: &str = r#"{
+      "uplinks": {
+        "internet": {
+          "publish": { "routeMetric": true, "metricBase": 100, "metricStep": %STEP% },
+          "transports": [
+            { "interface": "wan0", "priority": 10, "probe": { "target": "192.0.2.53" } }
+          ]
+        }
+      }
+    }"#;
+
+    /// TF-3 is unachievable with a non-positive step: every transport of
+    /// the subject lands on the same metric (step 0, had the default not
+    /// already replaced it) or the ranking is published upside down
+    /// (negative). Nix's type rejects it at eval time; a hand-written
+    /// config.json -- a supported adoption path -- reaches the daemon
+    /// unchecked, so the daemon checks it too.
+    #[test]
+    fn a_negative_metric_step_is_rejected() {
+        let err = load_str(&ONE_UPLINK.replace("%STEP%", "-10"))
+            .expect_err("a negative metricStep must not load");
+        assert!(
+            err.to_string().contains("metricStep"),
+            "error does not name the offending option: {err}"
+        );
+    }
+
+    /// The other direction, so "reject everything" cannot pass the test
+    /// above: an omitted step is not an error, it is the default. Zero is
+    /// how an absent JSON number arrives, and `apply_defaults` fills it in
+    /// before validation ever sees it.
+    #[test]
+    fn an_omitted_metric_step_takes_the_default() {
+        let cfg = load_str(&ONE_UPLINK.replace("%STEP%", "0")).expect("an omitted step must load");
+        assert_eq!(cfg.uplinks["internet"].publish.metric_step, 10);
+    }
 }
