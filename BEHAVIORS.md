@@ -154,16 +154,26 @@ Not: it does not repair a ruleset the dead-man switch deliberately replaced. Tha
 correct action is to leave the host as it is and go red — repairing would reload the rules that just locked an
 operator out, once per interval, forever. `nixnet-firewall-confirm` is the way back.
 
-### FW-5 — the dead-man switch arms on a change, not on a boot
-**GIVEN** a reboot with a ruleset byte-identical to the last one applied, **THEN** the auto-revert timer does
-not arm, and the host is still firewalled after the confirmation window would have expired.
+### FW-5 — the dead-man switch never reverts INTO an unfirewalled host
+**GIVEN** an apply with no previous ruleset to restore — a host's first, or its first after a reimage —
+**THEN** the auto-revert timer does not arm, and the host is still firewalled after the confirmation window
+would have expired. **GIVEN** a reboot with a ruleset byte-identical to the last one applied, likewise.
 
-Why: found in production. Arming every boot meant the timer fired on every headless boot, nobody typed the
-confirmation, and the revert — with no prior table to restore — deleted the firewall outright. Every unattended
-host on the default spent every boot unfirewalled from the window's expiry until the next reboot.
+Why: both halves are the same production failure, found twice because the first fix was too narrow. Arming
+every boot meant the timer fired on every headless boot, nobody typed the confirmation, and the revert — with
+no prior table to restore — deleted the firewall outright. Narrowing to "arm only on a CHANGE" left the hole
+open, because a host's FIRST ruleset is by definition a change: on 2026-08-04 that put a public host, the
+overlay control plane, on the open internet with no packet filter, unit green. A revert whose restore file
+says only `add table; delete table` is not a recovery from a bad ruleset — it is a worse outcome than the
+ruleset, and a firewall that is merely WRONG beats one that is ABSENT.
 
-Not: this is not remote-lockout protection for an unattended deploy. That is the deploy layer's rollback, and
-conflating the two produced the bug above.
+Not: this is not remote-lockout protection for an unattended deploy. That is the deploy layer's rollback,
+which reverts the whole generation rather than one table; conflating the two produced both bugs above. A host
+deployed with no human in the loop should turn this off and rely on that.
+
+Also: a revert that FAILS keeps its snapshot and leaves the reconcile loop enabled. Discarding the only copy
+of the previous ruleset and standing the repair loop down, on the strength of a command whose exit status
+nobody read, retires both safety nets at once.
 
 ### FW-6 — a host that enforces a ruleset can read it
 **GIVEN** a host where `nixnet.firewall` or `nixnet.overlay` is enabled, on a backend that has nftables, **THEN**
@@ -180,6 +190,26 @@ tell you what it applied.
 Not: not a diagnostic toolbox. One tool, the one that reads the thing this repo wrote, selected by name and
 removable with `tooling = [ ]` on a host whose distro already ships it. And never a substitute for the rendered
 `ruleset` option — that is readable from the build host, which is where you look when the host is unreachable.
+
+## Private dual-stack transit
+### WG-1 — only a declared WireGuard listener opens a public port
+**GIVEN** a WireGuard transit peer with no `listenPort`, **THEN** NixNet adds no firewall accept. **GIVEN** a peer
+with both `listenPort` and `openFirewall`, **THEN** only that UDP port is accepted by NixNet's host policy.
+
+Why: the encrypted peer network must not create an accidental public service. A client only needs an outbound
+packet; the hub is the one deliberate public listener.
+
+Not: this is not address translation, public port forwarding, or a second overlay control plane.
+
+### WG-2 — an authenticated private IPv4 and IPv6 transit routes both ways
+**GIVEN** two peers with private IPv4 and IPv6 addresses on a WireGuard hub, **THEN** each can reach the other in
+both families through the hub. The hub forwards only its declared tunnel interface pair, and each peer's
+`AllowedIPs` remains the source-address authority.
+
+Why: an IPv4-only origin can reach an IPv6-only public host over a private IPv4 tunnel address, without exposing
+the service publicly or introducing stateful address translation.
+
+Not: the hub never allocates public addresses, NATs the tunnel, or grants forwarding to another interface.
 
 ## Transport failover — winners, publication, demotion
 ### TF-1 — the winner is deterministic and damped

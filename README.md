@@ -144,6 +144,9 @@ every ordinary NSS files-then-dns lookup
 (`/var/lib/nixnet-hosts/hosts`, `/run/nixnet/status.json`,
 `/var/lib/nixnet/state.json`). The same binary works unmodified from a
 Nix-rendered config, a hand-written one, or a `system-manager` render.
+`status.json` reports the last hosts-file publication error globally and the
+last route-metric publication error for each uplink, so a healthy probe does
+not mask a publisher that failed to apply its decision.
 
 ## Beyond peer/uplink: resident-daemon watchdogs
 
@@ -253,6 +256,15 @@ of these contribute a peer/uplink transport and none require
   watchdog, above), not a replacement — point the watchdog's `tunnelUnit`
   at `"cloudflared-tunnel-${config.nixnet.ingress.tunnelId}"` to watch the
   tunnel this module provisions.
+- **`nixnet.bpftune`** (`modules/bpftune.nix`) — an explicit opt-in to
+  NixOS's upstream `services.bpftune` daemon. It is a runtime transport
+  policy writer, not a baseline package: use it only on a host that owns its
+  kernel and networking policy. Foreign system-manager hosts can select their
+  native package through `nixnet.backend.bpftune` instead.
+- **`nixnet.wireguard`** (`modules/wireguard.nix`) — an authenticated,
+  private dual-stack transit. It transports private IPv4 and IPv6 addresses
+  over WireGuard; only a declared hub listener opens a public UDP port, and
+  forwarding is limited to the tunnel's own authenticated interface pair.
 - **`lib.svcProxyConfig`** (`lib/svc-proxy-config.nix`) — not a module, a
   pure function: turns a service registry into a split-horizon in-cluster
   nginx config + CoreDNS zone, so an in-cluster caller of `<svc>.<zone>`
@@ -260,7 +272,7 @@ of these contribute a peer/uplink transport and none require
   Called from a consumer's own flake `outputs` or host config, same as
   `nixpkgs.lib` itself.
 
-These five modules are NixOS-only for now — each uses at least one
+These six modules are NixOS-only for now — each uses at least one
 primitive (`boot.kernel.sysctl`, `networking.firewall.extraCommands`, or
 upstream `services.cloudflared`) outside `system-manager`'s smaller option
 surface (see the `system-manager` section below for that boundary).
@@ -743,6 +755,38 @@ kernel command-line parameters). `modules/core.nix` sets
 reconciles `/etc` from scratch on activation instead), so a target whose
 `/etc/hosts` already exists as a real, hand-edited file is adopted
 correctly with no action needed from a consumer.
+
+### Native packages on system-manager hosts
+
+`systemManagerModules.backend` is a separate, opt-in package catalogue for
+hosts whose native distribution owns network services. It publishes the
+official-repository and AUR names as `nixnet.backend.archPackages` and
+`nixnet.backend.aurPackages`; it never installs packages or writes a second
+service unit. Wire those lists to the host's package reconciler, then select
+only mechanisms the host actually owns:
+
+```nix
+{ config, ... }:
+{
+  imports = [ inputs.nixnet.systemManagerModules.backend ];
+
+  nixnet.backend = {
+    enable = true;
+    netbird.enable = true;
+    networkManager.enable = true;
+    bluez.enable = true;
+  };
+
+  nixarch.packages.pacman = config.nixnet.backend.archPackages;
+  nixarch.packages.aur = config.nixnet.backend.aurPackages;
+}
+```
+
+The base `bluez` selection includes `bluez` and `bluez-utils`. `bluez.obex`
+and `bluez.hid2hci` are independent opt-ins for OBEX transfers and Bluetooth
+HID adapter conversion. The NixOS overlay and ingress modules already own
+their respective NixOS package/service paths; they do not use this native
+package output.
 
 ## Security
 

@@ -23,6 +23,11 @@
       nixosModules.default = self.nixosModules.core;
       nixosModules.netbird-provider = ./modules/netbird-provider.nix;
 
+      # BPF-based runtime transport tuning. NixOS owns this upstream service;
+      # foreign system-manager hosts receive only package names through the
+      # separate backend catalogue below.
+      nixosModules.bpftune = ./modules/bpftune.nix;
+
       # cloudflared-provider: NOT a peer/uplink transport contributor (see
       # its own header comment) -- a standalone resident-daemon health
       # watchdog reusing netbird-provider's drift-check/reprovision
@@ -46,6 +51,10 @@
       nixosModules.netbird-access-model = ./modules/netbird-access-model.nix;
       nixosModules.ingress = ./modules/ingress.nix;
 
+      # Authenticated private dual-stack transit. This transports both address
+      # families over WireGuard; it never performs address translation.
+      nixosModules.wireguard = ./modules/wireguard.nix;
+
       # ---------------------------------------------------------------
       # Same files, rendered onto system-manager's smaller option surface
       # instead of a real NixOS rebuild (see the README's "Non-NixOS hosts
@@ -59,6 +68,8 @@
       systemManagerModules.default = self.systemManagerModules.core;
       systemManagerModules.netbird-provider = ./modules/netbird-provider.nix;
       systemManagerModules.cloudflared-provider = ./modules/cloudflared-provider.nix;
+      systemManagerModules.backend = ./modules/backend.nix;
+      systemManagerModules.wireguard = ./modules/wireguard.nix;
 
       packages = forAllSystems (system: {
         nixnet = (pkgsFor system).callPackage ./package.nix { };
