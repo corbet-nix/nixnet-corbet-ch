@@ -136,6 +136,18 @@ let
 
   transportType = types.submodule ({ config, ... }: {
     options = {
+      id = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = ''
+          Stable identity for persisted health state within this peer or
+          uplink. List order is never identity. When null, nixnetd derives a
+          deterministic ID from the path-defining fields (provider,
+          interface, address and probe target/method). Set this explicitly
+          when two transports intentionally have the same mechanism shape.
+        '';
+      };
+
       address = mkOption {
         type = types.nullOr types.str;
         default = null;
@@ -969,7 +981,10 @@ in
         User = "nixnetd";
         Group = "nixnetd";
         RuntimeDirectory = cfg.daemon.runtimeDir;
-        StateDirectory = baseNameOf (toString cfg.daemon.stateDir);
+        # StateDirectory= is relative to /var/lib. Preserve the complete
+        # relative path: baseNameOf silently redirected a configured
+        # /var/lib/nixnet/state to /var/lib/state.
+        StateDirectory = removePrefix "/var/lib/" (toString cfg.daemon.stateDir);
         NoNewPrivileges = true;
         ProtectSystem = "strict";
         ReadWritePaths = [ "/run/${cfg.daemon.runtimeDir}" cfg.daemon.stateDir (dirOf cfg.daemon.hostsFile) ];
