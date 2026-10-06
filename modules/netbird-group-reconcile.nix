@@ -32,16 +32,30 @@
 # module invents — get them from your own NetBird account before wiring
 # this in, and do not rename a group here expecting NetBird to follow;
 # renaming a group is an account-side change with its own outage window.
-{ config, lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 let
   cfg = config.nixnet.netbirdGroupReconcile;
 
   bandType = lib.types.submodule {
     options = {
-      min = lib.mkOption { type = lib.types.ints.between 0 255; description = "Octet range start (inclusive)."; };
-      max = lib.mkOption { type = lib.types.ints.between 0 255; description = "Octet range end (inclusive)."; };
-      name = lib.mkOption { type = lib.types.str; description = "The live NetBird group name this band maps to."; };
+      min = lib.mkOption {
+        type = lib.types.ints.between 0 255;
+        description = "Octet range start (inclusive).";
+      };
+      max = lib.mkOption {
+        type = lib.types.ints.between 0 255;
+        description = "Octet range end (inclusive).";
+      };
+      name = lib.mkOption {
+        type = lib.types.str;
+        description = "The live NetBird group name this band maps to.";
+      };
     };
   };
 
@@ -63,9 +77,10 @@ let
   # `escapeShellArg` needs a string, and `excludeFromCatchAll.forBand`'s Nix
   # value is `null` in the common case (every band also joins the catch-all).
   excludeBandShell =
-    if cfg.excludeFromCatchAll.forBand == null
-    then "__nixnet_no_exclude__"
-    else cfg.excludeFromCatchAll.forBand;
+    if cfg.excludeFromCatchAll.forBand == null then
+      "__nixnet_no_exclude__"
+    else
+      cfg.excludeFromCatchAll.forBand;
 
   reconcile = pkgs.writeShellScript "nixnet-netbird-group-reconcile" ''
     #!${pkgs.runtimeShell}

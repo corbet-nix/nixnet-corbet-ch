@@ -18,7 +18,11 @@
 # than the file someone happened to put it in. Same derivation both ways; Nix
 # builds it once.
 
-{ pkgs, nixpkgs, moduleDir }:
+{
+  pkgs,
+  nixpkgs,
+  moduleDir,
+}:
 
 let
   lib = pkgs.lib;
@@ -43,11 +47,22 @@ let
 
   built = map (s: s // { drv = harness.mkTest s; }) specs;
 
-  slugged = builtins.listToAttrs (map (s: { name = "vm-${s.name}"; value = s.drv; }) built);
+  slugged = builtins.listToAttrs (
+    map (s: {
+      name = "vm-${s.name}";
+      value = s.drv;
+    }) built
+  );
 
-  aliases = builtins.listToAttrs (lib.concatMap
-    (s: map (b: { name = b; value = s.drv; }) s.behaviours)
-    built);
+  aliases = builtins.listToAttrs (
+    lib.concatMap (
+      s:
+      map (b: {
+        name = b;
+        value = s.drv;
+      }) s.behaviours
+    ) built
+  );
 
   covered = lib.concatMap (s: s.behaviours) built;
 

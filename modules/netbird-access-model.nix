@@ -43,7 +43,13 @@
 # exist" hazard this module exists to catch. See the README's operator
 # runbook for the exact ordered steps, and this module's `renamedFrom`
 # field for how the audit helps confirm a rename actually landed.
-{ config, lib, options, pkgs, ... }:
+{
+  config,
+  lib,
+  options,
+  pkgs,
+  ...
+}:
 
 let
   cfg = config.nixnet.netbirdAccessModel;
@@ -52,11 +58,12 @@ let
   # imported -- `config.nixnet.netbirdGroupReconcile` may not exist as an
   # option at all if that module's file was never imported, and `or`
   # catches attribute-selection failure anywhere along the whole path.
-  groupReconcileCfg = config.nixnet.netbirdGroupReconcile or {
-    enable = false;
-    bands = [ ];
-    catchAllGroup = null;
-  };
+  groupReconcileCfg =
+    config.nixnet.netbirdGroupReconcile or {
+      enable = false;
+      bands = [ ];
+      catchAllGroup = null;
+    };
 
   groupType = lib.types.submodule {
     options = {
@@ -176,24 +183,37 @@ let
   groupNames = lib.attrNames cfg.groups;
 
   undeclaredGroupRefs =
-    (lib.concatMap
-      (name:
-        let p = cfg.policies.${name}; in
-        lib.optional (!lib.elem p.from groupNames) "policy '${name}': from = '${p.from}' is not in nixnet.netbirdAccessModel.groups"
-        ++ lib.optional (!lib.elem p.to groupNames) "policy '${name}': to = '${p.to}' is not in nixnet.netbirdAccessModel.groups"
-      )
-      (lib.attrNames cfg.policies))
-    ++ (lib.concatMap
-      (name:
-        let r = cfg.routes.${name}; in
-        lib.concatMap
-          (g: lib.optional (!lib.elem g groupNames) "route '${name}': distributeTo entry '${g}' is not in nixnet.netbirdAccessModel.groups")
-          r.distributeTo)
-      (lib.attrNames cfg.routes));
+    (lib.concatMap (
+      name:
+      let
+        p = cfg.policies.${name};
+      in
+      lib.optional (
+        !lib.elem p.from groupNames
+      ) "policy '${name}': from = '${p.from}' is not in nixnet.netbirdAccessModel.groups"
+      ++ lib.optional (
+        !lib.elem p.to groupNames
+      ) "policy '${name}': to = '${p.to}' is not in nixnet.netbirdAccessModel.groups"
+    ) (lib.attrNames cfg.policies))
+    ++ (lib.concatMap (
+      name:
+      let
+        r = cfg.routes.${name};
+      in
+      lib.concatMap (
+        g:
+        lib.optional (
+          !lib.elem g groupNames
+        ) "route '${name}': distributeTo entry '${g}' is not in nixnet.netbirdAccessModel.groups"
+      ) r.distributeTo
+    ) (lib.attrNames cfg.routes));
 
   duplicateRouteNetworks =
     let
-      networks = lib.mapAttrsToList (name: r: { inherit name; inherit (r) network; }) cfg.routes;
+      networks = lib.mapAttrsToList (name: r: {
+        inherit name;
+        inherit (r) network;
+      }) cfg.routes;
       byNetwork = lib.groupBy (x: x.network) networks;
     in
     lib.filterAttrs (_: xs: lib.length xs > 1) byNetwork;
@@ -281,8 +301,11 @@ let
         note "group '${name}' declared, not found live by name (renamed? not yet created account-side?)"
       fi
     '') groupNames}
-    ${lib.concatMapStringsSep "\n    " (name:
-      let old = cfg.groups.${name}.renamedFrom; in
+    ${lib.concatMapStringsSep "\n    " (
+      name:
+      let
+        old = cfg.groups.${name}.renamedFrom;
+      in
       lib.optionalString (old != null) ''
         if [ -n "$(gid ${lib.escapeShellArg old})" ]; then
           note "group '${name}': OLD name '${old}' still exists live -- rename not done in place (created new + left old behind? finish the rename, see this module's header)"
@@ -291,35 +314,43 @@ let
     ) groupNames}
 
     log "── policies (assumes one rule per policy -- this account's own pattern) ──"
-    ${lib.concatMapStringsSep "\n    " (name:
-      let p = cfg.policies.${name}; in ''
-      pol=$(jq -c --arg n ${lib.escapeShellArg name} '[.[] | select(.name==$n)] | first // empty' "$POLICIES_F")
-      if [ -z "$pol" ]; then
-        note "policy '${name}' declared, not found live by name"
-      else
-        liveEnabled=$(printf '%s' "$pol" | jq -r '.enabled')
-        wantEnabled=${if p.enabled then "true" else "false"}
-        if [ "$liveEnabled" != "$wantEnabled" ]; then
-          log "policy '${name}': enabled live=$liveEnabled declared=$wantEnabled (informational only -- expected for an on-demand toggle grant, see enabled's own description)"
-        fi
-        rule=$(printf '%s' "$pol" | jq -c '.rules[0] // empty')
-        if [ -z "$rule" ]; then
-          note "policy '${name}': live policy has no rules[0] to compare (unexpected shape -- see experiments/README.md #008)"
+    ${lib.concatMapStringsSep "\n    " (
+      name:
+      let
+        p = cfg.policies.${name};
+      in
+      ''
+        pol=$(jq -c --arg n ${lib.escapeShellArg name} '[.[] | select(.name==$n)] | first // empty' "$POLICIES_F")
+        if [ -z "$pol" ]; then
+          note "policy '${name}' declared, not found live by name"
         else
-          fromId=$(gid ${lib.escapeShellArg p.from})
-          toId=$(gid ${lib.escapeShellArg p.to})
-          hasFrom=$(printf '%s' "$rule" | jq -r --arg g "$fromId" '(.sources // []) | index($g) != null')
-          hasTo=$(printf '%s' "$rule" | jq -r --arg g "$toId" '(.destinations // []) | index($g) != null')
-          liveBidi=$(printf '%s' "$rule" | jq -r '.bidirectional')
-          wantBidi=${if p.bidirectional then "true" else "false"}
-          [ "$hasFrom" = "true" ] || note "policy '${name}': live rule[0].sources doesn't include group '${p.from}'"
-          [ "$hasTo" = "true" ] || note "policy '${name}': live rule[0].destinations doesn't include group '${p.to}'"
-          [ "$liveBidi" = "$wantBidi" ] || note "policy '${name}': bidirectional live=$liveBidi declared=$wantBidi"
+          liveEnabled=$(printf '%s' "$pol" | jq -r '.enabled')
+          wantEnabled=${if p.enabled then "true" else "false"}
+          if [ "$liveEnabled" != "$wantEnabled" ]; then
+            log "policy '${name}': enabled live=$liveEnabled declared=$wantEnabled (informational only -- expected for an on-demand toggle grant, see enabled's own description)"
+          fi
+          rule=$(printf '%s' "$pol" | jq -c '.rules[0] // empty')
+          if [ -z "$rule" ]; then
+            note "policy '${name}': live policy has no rules[0] to compare (unexpected shape -- see experiments/README.md #008)"
+          else
+            fromId=$(gid ${lib.escapeShellArg p.from})
+            toId=$(gid ${lib.escapeShellArg p.to})
+            hasFrom=$(printf '%s' "$rule" | jq -r --arg g "$fromId" '(.sources // []) | index($g) != null')
+            hasTo=$(printf '%s' "$rule" | jq -r --arg g "$toId" '(.destinations // []) | index($g) != null')
+            liveBidi=$(printf '%s' "$rule" | jq -r '.bidirectional')
+            wantBidi=${if p.bidirectional then "true" else "false"}
+            [ "$hasFrom" = "true" ] || note "policy '${name}': live rule[0].sources doesn't include group '${p.from}'"
+            [ "$hasTo" = "true" ] || note "policy '${name}': live rule[0].destinations doesn't include group '${p.to}'"
+            [ "$liveBidi" = "$wantBidi" ] || note "policy '${name}': bidirectional live=$liveBidi declared=$wantBidi"
+          fi
         fi
-      fi
-    '') (lib.attrNames cfg.policies)}
-    ${lib.concatMapStringsSep "\n    " (name:
-      let old = cfg.policies.${name}.renamedFrom; in
+      ''
+    ) (lib.attrNames cfg.policies)}
+    ${lib.concatMapStringsSep "\n    " (
+      name:
+      let
+        old = cfg.policies.${name}.renamedFrom;
+      in
       lib.optionalString (old != null) ''
         if jq -e --arg n ${lib.escapeShellArg old} 'any(.[]; .name==$n)' "$POLICIES_F" >/dev/null 2>&1; then
           note "policy '${name}': OLD name '${old}' still exists live -- rename not done in place"
@@ -328,21 +359,26 @@ let
     ) (lib.attrNames cfg.policies)}
 
     log "── routes (matched by network CIDR) ──"
-    ${lib.concatMapStringsSep "\n    " (name:
-      let r = cfg.routes.${name}; in ''
-      rt=$(jq -c --arg n ${lib.escapeShellArg r.network} '[.[] | select(.network==$n)] | first // empty' "$ROUTES_F")
-      if [ -z "$rt" ]; then
-        note "route '${name}' (${r.network}) declared, not found live by network CIDR"
-      else
-        liveGroupIds=$(printf '%s' "$rt" | jq -r '(.groups // [])[]' | sort -u)
-        wantGroupIds=""
-        for gn in ${lib.concatStringsSep " " (map lib.escapeShellArg r.distributeTo)}; do
-          wantGroupIds="$wantGroupIds $(gid "$gn")"
-        done
-        wantGroupIds=$(printf '%s\n' $wantGroupIds | sed '/^$/d' | sort -u)
-        [ "$liveGroupIds" = "$wantGroupIds" ] || note "route '${name}' (${r.network}): live distribution-group set differs from declared [${lib.concatStringsSep ", " r.distributeTo}]"
-      fi
-    '') (lib.attrNames cfg.routes)}
+    ${lib.concatMapStringsSep "\n    " (
+      name:
+      let
+        r = cfg.routes.${name};
+      in
+      ''
+        rt=$(jq -c --arg n ${lib.escapeShellArg r.network} '[.[] | select(.network==$n)] | first // empty' "$ROUTES_F")
+        if [ -z "$rt" ]; then
+          note "route '${name}' (${r.network}) declared, not found live by network CIDR"
+        else
+          liveGroupIds=$(printf '%s' "$rt" | jq -r '(.groups // [])[]' | sort -u)
+          wantGroupIds=""
+          for gn in ${lib.concatStringsSep " " (map lib.escapeShellArg r.distributeTo)}; do
+            wantGroupIds="$wantGroupIds $(gid "$gn")"
+          done
+          wantGroupIds=$(printf '%s\n' $wantGroupIds | sed '/^$/d' | sort -u)
+          [ "$liveGroupIds" = "$wantGroupIds" ] || note "route '${name}' (${r.network}): live distribution-group set differs from declared [${lib.concatStringsSep ", " r.distributeTo}]"
+        fi
+      ''
+    ) (lib.attrNames cfg.routes)}
 
     if [ "$divergences" -gt 0 ]; then
       log "$divergences divergence(s) found -- see DIVERGENCE lines above"
@@ -454,71 +490,81 @@ in
     };
   };
 
-  config = lib.mkIf cfg.enable ({
-    assertions = [
-      {
-        assertion = lib.elem cfg.internalGroup groupNames;
-        message = "nixnet.netbirdAccessModel.internalGroup ('${cfg.internalGroup}') must be a key of nixnet.netbirdAccessModel.groups.";
-      }
-      {
-        assertion = undeclaredGroupRefs == [ ];
+  config = lib.mkIf cfg.enable (
+    {
+      assertions = [
+        {
+          assertion = lib.elem cfg.internalGroup groupNames;
+          message = "nixnet.netbirdAccessModel.internalGroup ('${cfg.internalGroup}') must be a key of nixnet.netbirdAccessModel.groups.";
+        }
+        {
+          assertion = undeclaredGroupRefs == [ ];
+          message = ''
+            nixnet.netbirdAccessModel: a policy or route references a
+            group this model doesn't declare -- add it to
+            `nixnet.netbirdAccessModel.groups` first. This is exactly the
+            "policy references a group that doesn't exist yet" hazard,
+            caught here at eval time instead of as a dangling account-side
+            reference:
+          ''
+          + lib.concatMapStringsSep "\n" (x: "  - " + x) undeclaredGroupRefs;
+        }
+        {
+          assertion = duplicateRouteNetworks == { };
+          message = ''
+            nixnet.netbirdAccessModel.routes: more than one route declares
+            the same `network` CIDR -- the audit matches a live route to
+            its declaration by CIDR alone, so this is ambiguous. Duplicates:
+          ''
+          + lib.concatMapStringsSep "\n" (
+            net: "  - " + net + ": " + lib.concatMapStringsSep ", " (x: x.name) duplicateRouteNetworks.${net}
+          ) (lib.attrNames duplicateRouteNetworks);
+        }
+      ]
+      ++ lib.optional (groupReconcileCfg.enable) {
+        assertion = lib.all (b: lib.elem b.name groupNames) groupReconcileCfg.bands;
         message = ''
-          nixnet.netbirdAccessModel: a policy or route references a
-          group this model doesn't declare -- add it to
-          `nixnet.netbirdAccessModel.groups` first. This is exactly the
-          "policy references a group that doesn't exist yet" hazard,
-          caught here at eval time instead of as a dangling account-side
-          reference:
-        '' + lib.concatMapStringsSep "\n" (x: "  - " + x) undeclaredGroupRefs;
-      }
-      {
-        assertion = duplicateRouteNetworks == { };
-        message = ''
-          nixnet.netbirdAccessModel.routes: more than one route declares
-          the same `network` CIDR -- the audit matches a live route to
-          its declaration by CIDR alone, so this is ambiguous. Duplicates:
-        '' + lib.concatMapStringsSep "\n" (net: "  - " + net + ": " + lib.concatMapStringsSep ", " (x: x.name) duplicateRouteNetworks.${net}) (lib.attrNames duplicateRouteNetworks);
-      }
-    ] ++ lib.optional (groupReconcileCfg.enable) {
-      assertion = lib.all (b: lib.elem b.name groupNames) groupReconcileCfg.bands;
-      message = ''
-        nixnet.netbirdGroupReconcile.bands names a group that
-        nixnet.netbirdAccessModel.groups doesn't declare -- the
-        membership reconciler would target a group this model has no
-        record of. Add it to `nixnet.netbirdAccessModel.groups` (or drop
-        the band).
-      '';
-    };
-
-    systemd.services.nixnet-netbird-access-model-audit = lib.mkIf cfg.audit.enable {
-      description = "Audit the live NetBird account's groups/policies/routes against the declared nixnet.netbirdAccessModel (read-only)";
-      after = [ "network-online.target" ];
-      wants = [ "network-online.target" ];
-      serviceConfig = {
-        Type = "oneshot";
-        ExecStart = auditScript;
-        MemoryMax = "64M";
-        TimeoutStartSec = "5min";
+          nixnet.netbirdGroupReconcile.bands names a group that
+          nixnet.netbirdAccessModel.groups doesn't declare -- the
+          membership reconciler would target a group this model has no
+          record of. Add it to `nixnet.netbirdAccessModel.groups` (or drop
+          the band).
+        '';
       };
-    };
 
-    systemd.timers.nixnet-netbird-access-model-audit = lib.mkIf cfg.audit.enable {
-      description = "Periodic NetBird access-model audit";
-      wantedBy = [ "timers.target" ];
-      timerConfig = {
-        OnBootSec = cfg.audit.onBootSec;
-        OnUnitActiveSec = cfg.audit.interval;
-        RandomizedDelaySec = "1min";
-        Persistent = true;
+      systemd.services.nixnet-netbird-access-model-audit = lib.mkIf cfg.audit.enable {
+        description = "Audit the live NetBird account's groups/policies/routes against the declared nixnet.netbirdAccessModel (read-only)";
+        after = [ "network-online.target" ];
+        wants = [ "network-online.target" ];
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = auditScript;
+          MemoryMax = "64M";
+          TimeoutStartSec = "5min";
+        };
       };
-    };
-  } // lib.optionalAttrs
-    (lib.hasAttrByPath [ "nixnet" "netbirdGroupReconcile" "catchAllGroup" ] options) {
-    # Wiring, not duplication: when the membership reconciler is also
-    # imported and enabled on this host, its "every peer's default group"
-    # defaults to THIS module's internalGroup. Guarding on the sibling
-    # option keeps this module usable on its own.
-    nixnet.netbirdGroupReconcile.catchAllGroup =
-      lib.mkIf groupReconcileCfg.enable (lib.mkDefault cfg.internalGroup);
-  });
+
+      systemd.timers.nixnet-netbird-access-model-audit = lib.mkIf cfg.audit.enable {
+        description = "Periodic NetBird access-model audit";
+        wantedBy = [ "timers.target" ];
+        timerConfig = {
+          OnBootSec = cfg.audit.onBootSec;
+          OnUnitActiveSec = cfg.audit.interval;
+          RandomizedDelaySec = "1min";
+          Persistent = true;
+        };
+      };
+    }
+    //
+      lib.optionalAttrs (lib.hasAttrByPath [ "nixnet" "netbirdGroupReconcile" "catchAllGroup" ] options)
+        {
+          # Wiring, not duplication: when the membership reconciler is also
+          # imported and enabled on this host, its "every peer's default group"
+          # defaults to THIS module's internalGroup. Guarding on the sibling
+          # option keeps this module usable on its own.
+          nixnet.netbirdGroupReconcile.catchAllGroup = lib.mkIf groupReconcileCfg.enable (
+            lib.mkDefault cfg.internalGroup
+          );
+        }
+  );
 }

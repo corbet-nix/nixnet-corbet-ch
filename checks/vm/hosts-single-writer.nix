@@ -40,9 +40,21 @@
   behaviours = [ "PUB-1" ];
   requiresModules = [ ];
   requiresOptions = [
-    [ "nixnet" "daemon" "hostsFile" ]
-    [ "nixnet" "peers" "hostnames" ]
-    [ "nixnet" "peers" "onAllDown" ]
+    [
+      "nixnet"
+      "daemon"
+      "hostsFile"
+    ]
+    [
+      "nixnet"
+      "peers"
+      "hostnames"
+    ]
+    [
+      "nixnet"
+      "peers"
+      "onAllDown"
+    ]
   ];
 
   test = { modules, baseline }: {
@@ -58,7 +70,10 @@
       };
 
       host = { nodes, ... }: {
-        imports = [ modules.core baseline ];
+        imports = [
+          modules.core
+          baseline
+        ];
         virtualisation.vlans = [ 1 ];
 
         nixnet = {
@@ -75,13 +90,21 @@
             # Deliberately unlike the attribute name `peerA`: the activation
             # seed keys its entries by the attribute name, so a seed that wins
             # is directly visible as these two names disappearing.
-            hostnames = [ "host-a" "host-a.example.org" ];
+            hostnames = [
+              "host-a"
+              "host-a.example.org"
+            ];
             onAllDown = "unpublish";
-            transports = [{
-              address = nodes.peer.networking.primaryIPAddress;
-              priority = 10;
-              probe = { method = "tcp"; port = 22; };
-            }];
+            transports = [
+              {
+                address = nodes.peer.networking.primaryIPAddress;
+                priority = 10;
+                probe = {
+                  method = "tcp";
+                  port = 22;
+                };
+              }
+            ];
           };
         };
       };

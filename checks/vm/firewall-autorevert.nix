@@ -29,20 +29,46 @@
   behaviours = [ "FW-5" ];
   requiresModules = [ "firewall.nix" ];
   requiresOptions = [
-    [ "nixnet" "firewall" "enable" ]
-    [ "nixnet" "firewall" "autoRevert" "enable" ]
-    [ "nixnet" "firewall" "autoRevert" "seconds" ]
-    [ "nixnet" "interfaces" "addressing" "v4" ]
+    [
+      "nixnet"
+      "firewall"
+      "enable"
+    ]
+    [
+      "nixnet"
+      "firewall"
+      "autoRevert"
+      "enable"
+    ]
+    [
+      "nixnet"
+      "firewall"
+      "autoRevert"
+      "seconds"
+    ]
+    [
+      "nixnet"
+      "interfaces"
+      "addressing"
+      "v4"
+    ]
   ];
 
   test = { modules, baseline }: {
     name = "nixnet-firewall-autorevert";
 
     nodes.machine = { lib, ... }: {
-      imports = [ modules.core modules.firewall baseline ];
+      imports = [
+        modules.core
+        modules.firewall
+        baseline
+      ];
       virtualisation.vlans = [ 1 ];
 
-      nixnet.interfaces.eth1.addressing = { v4 = "static"; v6 = "none"; };
+      nixnet.interfaces.eth1.addressing = {
+        v4 = "static";
+        v6 = "none";
+      };
       nixnet.firewall = {
         enable = true;
         management.interfaces = [ "eth1" ];

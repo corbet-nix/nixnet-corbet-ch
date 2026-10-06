@@ -38,19 +38,52 @@ in
   behaviours = [ "RADIO-1" ];
   requiresModules = [ "wireless.nix" ];
   requiresOptions = [
-    [ "nixnet" "wireless" "enable" ]
-    [ "nixnet" "wireless" "radios" "interface" ]
-    [ "nixnet" "wireless" "radios" "kind" ]
-    [ "nixnet" "wireless" "networks" "ssid" ]
-    [ "nixnet" "wireless" "networks" "secretFile" ]
-    [ "nixnet" "interfaces" "addressing" "v4" ]
+    [
+      "nixnet"
+      "wireless"
+      "enable"
+    ]
+    [
+      "nixnet"
+      "wireless"
+      "radios"
+      "interface"
+    ]
+    [
+      "nixnet"
+      "wireless"
+      "radios"
+      "kind"
+    ]
+    [
+      "nixnet"
+      "wireless"
+      "networks"
+      "ssid"
+    ]
+    [
+      "nixnet"
+      "wireless"
+      "networks"
+      "secretFile"
+    ]
+    [
+      "nixnet"
+      "interfaces"
+      "addressing"
+      "v4"
+    ]
   ];
 
   test = { modules, baseline }: {
     name = "nixnet-wireless-association";
 
     nodes.machine = { lib, ... }: {
-      imports = [ modules.core modules.wireless baseline ];
+      imports = [
+        modules.core
+        modules.wireless
+        baseline
+      ];
 
       # Two virtual radios: wlan0 runs the access point, wlan1 is the host's own.
       boot.kernelModules = [ "mac80211_hwsim" ];
@@ -83,7 +116,7 @@ in
             inherit ssid;
             authentication = {
               mode = "wpa3-sae";
-              saePasswords = [{ password = passphrase; }];
+              saePasswords = [ { password = passphrase; } ];
             };
           };
         };
@@ -95,7 +128,10 @@ in
         description = "Provision the disposable test pre-shared key";
         wantedBy = [ "multi-user.target" ];
         before = [ "nixnet-wireless-profiles.service" ];
-        serviceConfig = { Type = "oneshot"; RemainAfterExit = true; };
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+        };
         script = ''
           install -d -m 0700 /run/test-secrets
           printf '%s\n' '${passphrase}' > /run/test-secrets/wlan
@@ -103,11 +139,18 @@ in
         '';
       };
 
-      nixnet.interfaces.wlan1.addressing = { v4 = "none"; v6 = "none"; };
+      nixnet.interfaces.wlan1.addressing = {
+        v4 = "none";
+        v6 = "none";
+      };
 
       nixnet.wireless = {
         enable = true;
-        radios.wifi0 = { interface = "wlan1"; kind = "wifi"; priority = 10; };
+        radios.wifi0 = {
+          interface = "wlan1";
+          kind = "wifi";
+          priority = 10;
+        };
         networks.testnet = {
           radio = "wifi0";
           inherit ssid;
@@ -116,7 +159,10 @@ in
         };
         # Out of scope here, and pinned rather than left at its default so a power policy cannot
         # power the radio down half way through an association test. RADIO-3 has its own.
-        powerPolicy = { onBattery = "all"; onAc = "all"; };
+        powerPolicy = {
+          onBattery = "all";
+          onAc = "all";
+        };
       };
     };
 

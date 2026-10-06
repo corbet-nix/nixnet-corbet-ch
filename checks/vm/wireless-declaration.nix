@@ -21,14 +21,39 @@
   behaviours = [ "RADIO-4" ];
   requiresModules = [ "wireless.nix" ];
   requiresOptions = [
-    [ "nixnet" "wireless" "enable" ]
-    [ "nixnet" "wireless" "radios" "interface" ]
-    [ "nixnet" "wireless" "radios" "priority" ]
-    [ "nixnet" "wireless" "networks" "radio" ]
-    [ "nixnet" "interfaces" "addressing" "v4" ]
+    [
+      "nixnet"
+      "wireless"
+      "enable"
+    ]
+    [
+      "nixnet"
+      "wireless"
+      "radios"
+      "interface"
+    ]
+    [
+      "nixnet"
+      "wireless"
+      "radios"
+      "priority"
+    ]
+    [
+      "nixnet"
+      "wireless"
+      "networks"
+      "radio"
+    ]
+    [
+      "nixnet"
+      "interfaces"
+      "addressing"
+      "v4"
+    ]
   ];
 
-  refusals = { modules, evalBaseline }:
+  refusals =
+    { modules, evalBaseline }:
     let
       host = extra: [
         modules.core
@@ -37,8 +62,17 @@
         extra
       ];
 
-      wifiFact = { addressing = { v4 = "dhcp"; v6 = "slaac"; }; };
-      network = { radio = "wifi0"; ssid = "example-net"; secretFile = "/run/secrets/wlan"; };
+      wifiFact = {
+        addressing = {
+          v4 = "dhcp";
+          v6 = "slaac";
+        };
+      };
+      network = {
+        radio = "wifi0";
+        ssid = "example-net";
+        secretFile = "/run/secrets/wlan";
+      };
     in
     [
       {
@@ -47,7 +81,11 @@
           nixnet.interfaces.wlan0 = wifiFact;
           nixnet.wireless = {
             enable = true;
-            radios.wifi0 = { interface = "wlan0"; kind = "wifi"; priority = 10; };
+            radios.wifi0 = {
+              interface = "wlan0";
+              kind = "wifi";
+              priority = 10;
+            };
             networks.home = network;
           };
         };
@@ -59,7 +97,11 @@
           nixnet.interfaces.wlan0 = wifiFact;
           nixnet.wireless = {
             enable = true;
-            radios.wifi0 = { interface = "wlan1"; kind = "wifi"; priority = 10; };
+            radios.wifi0 = {
+              interface = "wlan1";
+              kind = "wifi";
+              priority = 10;
+            };
           };
         };
         expect = "not declared in `nixnet.interfaces`";
@@ -70,7 +112,11 @@
           nixnet.interfaces.wlan0 = { };
           nixnet.wireless = {
             enable = true;
-            radios.wifi0 = { interface = "wlan0"; kind = "wifi"; priority = 10; };
+            radios.wifi0 = {
+              interface = "wlan0";
+              kind = "wifi";
+              priority = 10;
+            };
           };
         };
         expect = "whose addressing nobody stated";
@@ -82,10 +128,17 @@
         # quietly DHCPs an interface someone declared static.
         name = "an-unrenderable-addressing-fact-is-refused";
         modules = host {
-          nixnet.interfaces.wlan0.addressing = { v4 = "static"; v6 = "none"; };
+          nixnet.interfaces.wlan0.addressing = {
+            v4 = "static";
+            v6 = "none";
+          };
           nixnet.wireless = {
             enable = true;
-            radios.wifi0 = { interface = "wlan0"; kind = "wifi"; priority = 10; };
+            radios.wifi0 = {
+              interface = "wlan0";
+              kind = "wifi";
+              priority = 10;
+            };
           };
         };
         expect = "cannot render";
@@ -96,8 +149,14 @@
           nixnet.interfaces.wlan0 = wifiFact;
           nixnet.wireless = {
             enable = true;
-            radios.wifi0 = { interface = "wlan0"; kind = "wifi"; priority = 10; };
-            networks.home = network // { radio = "wifi1"; };
+            radios.wifi0 = {
+              interface = "wlan0";
+              kind = "wifi";
+              priority = 10;
+            };
+            networks.home = network // {
+              radio = "wifi1";
+            };
           };
         };
         expect = "names a radio that is not declared";
@@ -108,8 +167,14 @@
           nixnet.interfaces.wwan0 = wifiFact;
           nixnet.wireless = {
             enable = true;
-            radios.modem = { interface = "wwan0"; kind = "wwan"; priority = 50; };
-            networks.home = network // { radio = "modem"; };
+            radios.modem = {
+              interface = "wwan0";
+              kind = "wwan";
+              priority = 50;
+            };
+            networks.home = network // {
+              radio = "modem";
+            };
           };
           networking.modemmanager.enable = true;
         };
@@ -120,12 +185,23 @@
         # kernel then picks a default route on its own.
         name = "two-radios-sharing-a-priority-are-refused";
         modules = host {
-          nixnet.interfaces = { wlan0 = wifiFact; wwan0 = wifiFact; };
+          nixnet.interfaces = {
+            wlan0 = wifiFact;
+            wwan0 = wifiFact;
+          };
           nixnet.wireless = {
             enable = true;
             radios = {
-              wifi0 = { interface = "wlan0"; kind = "wifi"; priority = 10; };
-              modem = { interface = "wwan0"; kind = "wwan"; priority = 10; };
+              wifi0 = {
+                interface = "wlan0";
+                kind = "wifi";
+                priority = 10;
+              };
+              modem = {
+                interface = "wwan0";
+                kind = "wwan";
+                priority = 10;
+              };
             };
           };
           networking.modemmanager.enable = true;
@@ -137,12 +213,23 @@
         # "power down everything but the winner" cannot be honoured with two radios of one kind.
         name = "preferredOnly-with-two-radios-of-one-kind-is-refused";
         modules = host {
-          nixnet.interfaces = { wlan0 = wifiFact; wlan1 = wifiFact; };
+          nixnet.interfaces = {
+            wlan0 = wifiFact;
+            wlan1 = wifiFact;
+          };
           nixnet.wireless = {
             enable = true;
             radios = {
-              wifi0 = { interface = "wlan0"; kind = "wifi"; priority = 10; };
-              wifi1 = { interface = "wlan1"; kind = "wifi"; priority = 20; };
+              wifi0 = {
+                interface = "wlan0";
+                kind = "wifi";
+                priority = 10;
+              };
+              wifi1 = {
+                interface = "wlan1";
+                kind = "wifi";
+                priority = 20;
+              };
             };
             powerPolicy.onBattery = "preferredOnly";
           };

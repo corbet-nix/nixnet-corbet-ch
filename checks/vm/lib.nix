@@ -30,7 +30,11 @@
 # assurance. So each test declares what it needs, and a test whose needs are
 # unmet becomes a derivation that fails with the unmet need printed.
 
-{ pkgs, nixpkgs, moduleDir }:
+{
+  pkgs,
+  nixpkgs,
+  moduleDir,
+}:
 
 let
   lib = pkgs.lib;
@@ -46,22 +50,31 @@ let
   # attribute that happens to exist) is caught too -- the final node must
   # itself be an option.
   # ---------------------------------------------------------------------
-  probeOptions = mods:
+  probeOptions =
+    mods:
     (import (nixpkgs + "/nixos/lib/eval-config.nix") {
       system = pkgs.stdenv.hostPlatform.system;
-      modules = mods ++ [{
-        boot.loader.grub.enable = false;
-        fileSystems."/" = { device = "none"; fsType = "tmpfs"; };
-        system.stateVersion = "25.05";
-      }];
+      modules = mods ++ [
+        {
+          boot.loader.grub.enable = false;
+          fileSystems."/" = {
+            device = "none";
+            fsType = "tmpfs";
+          };
+          system.stateVersion = "25.05";
+        }
+      ];
     }).options;
 
   isOption = n: n ? _type && n._type == "option";
 
-  hasOptionPath = opts: path:
+  hasOptionPath =
+    opts: path:
     let
-      step = node: seg:
-        if node == null then null
+      step =
+        node: seg:
+        if node == null then
+          null
         else
           let
             # An option node has no child attributes of its own; its children
@@ -77,16 +90,21 @@ let
   # A check that cannot run yet. Fails loudly and prints why. Deliberately not
   # a skip and deliberately not a `true`: the check set is the only mechanical
   # record of what this repo can and cannot prove about itself.
-  unrunnable = name: reasons: pkgs.runCommand "nixnet-vm-${name}-UNRUNNABLE"
-    { inherit name; reasonText = lib.concatMapStringsSep "\n" (r: "  - ${r}") reasons; }
-    ''
-      echo "nixnet VM check '$name' cannot run against modules/ as it stands:" >&2
-      echo "$reasonText" >&2
-      echo "" >&2
-      echo "This test encodes a behaviour from BEHAVIORS.md that the modules do not" >&2
-      echo "implement yet. It fails on purpose -- the test is the spec." >&2
-      exit 1
-    '';
+  unrunnable =
+    name: reasons:
+    pkgs.runCommand "nixnet-vm-${name}-UNRUNNABLE"
+      {
+        inherit name;
+        reasonText = lib.concatMapStringsSep "\n" (r: "  - ${r}") reasons;
+      }
+      ''
+        echo "nixnet VM check '$name' cannot run against modules/ as it stands:" >&2
+        echo "$reasonText" >&2
+        echo "" >&2
+        echo "This test encodes a behaviour from BEHAVIORS.md that the modules do not" >&2
+        echo "implement yet. It fails on purpose -- the test is the spec." >&2
+        exit 1
+      '';
 
   # ---------------------------------------------------------------------
   # Node baseline shared by every VM test.
@@ -101,7 +119,10 @@ let
     networking.firewall.enable = false;
     # Tests assert on `nft list table`, so the binary has to be on PATH inside
     # the machine, not just in the apply unit's own closure.
-    environment.systemPackages = [ pkgs.nftables pkgs.jq ];
+    environment.systemPackages = [
+      pkgs.nftables
+      pkgs.jq
+    ];
     # Test VMs boot from a store the driver shares; no bootloader involved.
     boot.loader.grub.enable = false;
     # The test instrumentation switches this off to save build time, and three
@@ -122,12 +143,16 @@ let
   # ---------------------------------------------------------------------
   evalBaseline = {
     boot.loader.grub.enable = false;
-    fileSystems."/" = { device = "none"; fsType = "tmpfs"; };
+    fileSystems."/" = {
+      device = "none";
+      fsType = "tmpfs";
+    };
     system.stateVersion = "25.05";
     networking.firewall.enable = false;
   };
 
-  evalConfig = mods:
+  evalConfig =
+    mods:
     (import (nixpkgs + "/nixos/lib/eval-config.nix") {
       system = pkgs.stdenv.hostPlatform.system;
       modules = mods ++ [ evalBaseline ];
@@ -137,28 +162,31 @@ let
   # already failed -- Nix's `&&` is lazy, and an unrelated nixpkgs assertion's
   # message can throw against a baseline this bare (filesystems.nix's
   # topological sort on the fake root above is the known one).
-  nixnetFailures = cfg:
-    map (a: a.message)
-      (lib.filter (a: !a.assertion && lib.hasInfix "nixnet" a.message) cfg.assertions);
+  nixnetFailures =
+    cfg:
+    map (a: a.message) (lib.filter (a: !a.assertion && lib.hasInfix "nixnet" a.message) cfg.assertions);
 
   # case = { name; modules = [ ... ]; expect = "infix" | null; }
   # `expect = null` is a CONTROL: the same shape, correct, which must evaluate
   # with no nixnet assertion failing at all.
-  runRefusal = case:
+  runRefusal =
+    case:
     let
       msgs = nixnetFailures (evalConfig case.modules);
-      ok =
-        if case.expect == null
-        then msgs == [ ]
-        else lib.any (m: lib.hasInfix case.expect m) msgs;
+      ok = if case.expect == null then msgs == [ ] else lib.any (m: lib.hasInfix case.expect m) msgs;
       detail =
-        if case.expect == null
-        then "expected a clean evaluation, got: ${builtins.toJSON msgs}"
-        else "expected an assertion containing ${builtins.toJSON case.expect}, got: ${builtins.toJSON msgs}";
+        if case.expect == null then
+          "expected a clean evaluation, got: ${builtins.toJSON msgs}"
+        else
+          "expected an assertion containing ${builtins.toJSON case.expect}, got: ${builtins.toJSON msgs}";
     in
-    { inherit (case) name; inherit ok detail; };
+    {
+      inherit (case) name;
+      inherit ok detail;
+    };
 
-  mkRefusals = name: cases:
+  mkRefusals =
+    name: cases:
     let
       results = map runRefusal cases;
       failures = builtins.filter (r: !r.ok) results;
@@ -198,7 +226,8 @@ let
   # AND an evaluation that refuses a store path, and evidence for half of it is
   # not evidence.
   # ---------------------------------------------------------------------
-  mkTest = spec:
+  mkTest =
+    spec:
     let
       needModules = spec.requiresModules or [ ];
       needOptions = spec.requiresOptions or [ ];
@@ -209,33 +238,47 @@ let
       # eval-config call below would itself throw on a missing import, losing
       # the precise "modules/firewall.nix does not exist" message.
       probed =
-        if missingModules != [ ] then null
-        else probeOptions (map modulePath ([ "core.nix" ] ++ needModules));
+        if missingModules != [ ] then
+          null
+        else
+          probeOptions (map modulePath ([ "core.nix" ] ++ needModules));
 
       missingOptions =
-        if probed == null then [ ]
-        else builtins.filter (p: !(hasOptionPath probed p)) needOptions;
+        if probed == null then [ ] else builtins.filter (p: !(hasOptionPath probed p)) needOptions;
 
       reasons =
         (map (f: "modules/${f} does not exist") missingModules)
         ++ (map (p: "option `${lib.concatStringsSep "." p}` is not declared") missingOptions);
 
-      modules = builtins.listToAttrs (map
-        (f: { name = lib.removeSuffix ".nix" f; value = modulePath f; })
-        ([ "core.nix" ] ++ needModules));
+      modules = builtins.listToAttrs (
+        map (f: {
+          name = lib.removeSuffix ".nix" f;
+          value = modulePath f;
+        }) ([ "core.nix" ] ++ needModules)
+      );
 
-      vmDrv = pkgs.testers.runNixOSTest (spec.test { inherit modules; baseline = nodeBaseline; });
+      vmDrv = pkgs.testers.runNixOSTest (
+        spec.test {
+          inherit modules;
+          baseline = nodeBaseline;
+        }
+      );
       refusalDrv = mkRefusals spec.name (spec.refusals { inherit modules evalBaseline; });
     in
-    if reasons != [ ]
-    then unrunnable spec.name reasons
-    else if !(spec ? refusals) then vmDrv
-    else if !(spec ? test) then refusalDrv
+    if reasons != [ ] then
+      unrunnable spec.name reasons
+    else if !(spec ? refusals) then
+      vmDrv
+    else if !(spec ? test) then
+      refusalDrv
     else
-    # Both kinds of evidence, one check. Named as env attrs so each is a real
-    # build-time dependency: this derivation cannot exist unless both did.
+      # Both kinds of evidence, one check. Named as env attrs so each is a real
+      # build-time dependency: this derivation cannot exist unless both did.
       pkgs.runCommand "nixnet-vm-${spec.name}"
-        { vm = vmDrv; refusals = refusalDrv; }
+        {
+          vm = vmDrv;
+          refusals = refusalDrv;
+        }
         ''
           echo "vm test:  $vm"
           echo "refusals: $refusals"
@@ -244,6 +287,15 @@ let
 
 in
 {
-  inherit mkTest nodeBaseline modulePath hasOptionPath probeOptions unrunnable
-    evalBaseline evalConfig nixnetFailures;
+  inherit
+    mkTest
+    nodeBaseline
+    modulePath
+    hasOptionPath
+    probeOptions
+    unrunnable
+    evalBaseline
+    evalConfig
+    nixnetFailures
+    ;
 }

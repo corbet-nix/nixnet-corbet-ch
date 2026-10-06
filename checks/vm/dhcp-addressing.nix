@@ -96,12 +96,29 @@ let
 in
 {
   name = "dhcp-addressing";
-  behaviours = [ "OWN-1" "TEST-2" ];
+  behaviours = [
+    "OWN-1"
+    "TEST-2"
+  ];
   requiresModules = [ "firewall.nix" ];
   requiresOptions = [
-    [ "nixnet" "firewall" "enable" ]
-    [ "nixnet" "firewall" "management" "interfaces" ]
-    [ "nixnet" "interfaces" "addressing" "v4" ]
+    [
+      "nixnet"
+      "firewall"
+      "enable"
+    ]
+    [
+      "nixnet"
+      "firewall"
+      "management"
+      "interfaces"
+    ]
+    [
+      "nixnet"
+      "interfaces"
+      "addressing"
+      "v4"
+    ]
   ];
 
   test = { modules, baseline }: {
@@ -118,23 +135,37 @@ in
           enable = true;
           settings = {
             interfaces-config.interfaces = [ "eth1" ];
-            lease-database = { type = "memfile"; persist = false; };
+            lease-database = {
+              type = "memfile";
+              persist = false;
+            };
             valid-lifetime = 30;
             renew-timer = 6;
             rebind-timer = 12;
-            subnet4 = [{
-              id = 1;
-              subnet = "192.168.1.0/24";
-              pools = [{ pool = "192.168.1.100 - 192.168.1.150"; }];
-            }];
+            subnet4 = [
+              {
+                id = 1;
+                subnet = "192.168.1.0/24";
+                pools = [ { pool = "192.168.1.100 - 192.168.1.150"; } ];
+              }
+            ];
           };
         };
       };
 
       # Declares the truth: this interface is DHCP-addressed on v4.
       declared = { ... }: {
-        imports = [ modules.core modules.firewall baseline dhcpClient scaffold ];
-        nixnet.interfaces.eth1.addressing = { v4 = "dhcp"; v6 = "none"; };
+        imports = [
+          modules.core
+          modules.firewall
+          baseline
+          dhcpClient
+          scaffold
+        ];
+        nixnet.interfaces.eth1.addressing = {
+          v4 = "dhcp";
+          v6 = "none";
+        };
         nixnet.firewall = {
           enable = true;
           management.interfaces = [ "eth1" ];
@@ -146,8 +177,17 @@ in
       # something else owns v4 here, so it must derive nothing for it. If both
       # nodes end up with the same ruleset, the "derivation" is a constant.
       undeclared = { ... }: {
-        imports = [ modules.core modules.firewall baseline dhcpClient scaffold ];
-        nixnet.interfaces.eth1.addressing = { v4 = "unmanaged"; v6 = "unmanaged"; };
+        imports = [
+          modules.core
+          modules.firewall
+          baseline
+          dhcpClient
+          scaffold
+        ];
+        nixnet.interfaces.eth1.addressing = {
+          v4 = "unmanaged";
+          v6 = "unmanaged";
+        };
         nixnet.firewall = {
           enable = true;
           management.interfaces = [ "eth1" ];

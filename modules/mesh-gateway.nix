@@ -17,7 +17,12 @@
 # oversight — the binary is a from-source Go program with its own
 # toolchain/vendoring concerns, orthogonal to "what does the overlay option
 # surface look like."
-{ config, lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 let
   cfg = config.nixnet.meshGateway;
@@ -30,13 +35,27 @@ let
         example = "192.0.2.10"; # TEST-NET-1 placeholder
       };
       forwards = lib.mkOption {
-        type = lib.types.listOf (lib.types.submodule {
-          options = {
-            proto = lib.mkOption { type = lib.types.enum [ "tcp" "udp" ]; default = "tcp"; };
-            listenPort = lib.mkOption { type = lib.types.port; description = "Port this peer listens on, overlay-side."; };
-            dial = lib.mkOption { type = lib.types.str; description = "host:port to forward to, on the real network."; };
-          };
-        });
+        type = lib.types.listOf (
+          lib.types.submodule {
+            options = {
+              proto = lib.mkOption {
+                type = lib.types.enum [
+                  "tcp"
+                  "udp"
+                ];
+                default = "tcp";
+              };
+              listenPort = lib.mkOption {
+                type = lib.types.port;
+                description = "Port this peer listens on, overlay-side.";
+              };
+              dial = lib.mkOption {
+                type = lib.types.str;
+                description = "host:port to forward to, on the real network.";
+              };
+            };
+          }
+        );
         default = [ ];
         description = "L4 forwards: overlay listener -> backend dial target.";
       };
@@ -70,7 +89,10 @@ let
   # side; it's a binary-side requirement).
   keysBootstrapScript = pkgs.writeShellApplication {
     name = "nixnet-mesh-gateway-keys-bootstrap";
-    runtimeInputs = [ pkgs.jq pkgs.coreutils ];
+    runtimeInputs = [
+      pkgs.jq
+      pkgs.coreutils
+    ];
     text = lib.concatMapStringsSep "\n" (name: ''
       keyfile=${lib.escapeShellArg (privateKeyFile name)}
       configjson=${lib.escapeShellArg "${cfg.stateDir}/${name}/config.json"}
@@ -94,9 +116,12 @@ let
       setupKeyFile = cfg.setupKeyRuntimeFile;
       apiTokenFile = cfg.apiTokenRuntimeFile;
       stateDir = cfg.stateDir;
-      peers = lib.mapAttrsToList
-        (name: p: { inherit name; ip = p.ip; privateKeyFile = privateKeyFile name; forwards = p.forwards; })
-        cfg.peers;
+      peers = lib.mapAttrsToList (name: p: {
+        inherit name;
+        ip = p.ip;
+        privateKeyFile = privateKeyFile name;
+        forwards = p.forwards;
+      }) cfg.peers;
     }
   );
 
@@ -135,10 +160,10 @@ let
     # (an `ageKeyFile` on a real filesystem is not). Filtering is both the
     # semantically correct answer and the one that keeps the reference
     # honest.
-    unitConfig.RequiresMountsFor =
-      lib.filter
-        (p: !(lib.hasPrefix builtins.storeDir p))
-        [ (toString cfg.ageKeyFile) (toString secretFile) ];
+    unitConfig.RequiresMountsFor = lib.filter (p: !(lib.hasPrefix builtins.storeDir p)) [
+      (toString cfg.ageKeyFile)
+      (toString secretFile)
+    ];
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
@@ -261,8 +286,12 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    systemd.services.nixnet-mesh-gateway-setupkey-unseal = unseal "mesh-gateway setup key" cfg.setupKeySecret cfg.setupKeyRuntimeFile;
-    systemd.services.nixnet-mesh-gateway-apitoken-unseal = unseal "mesh-gateway API token" cfg.apiTokenSecret cfg.apiTokenRuntimeFile;
+    systemd.services.nixnet-mesh-gateway-setupkey-unseal =
+      unseal "mesh-gateway setup key" cfg.setupKeySecret
+        cfg.setupKeyRuntimeFile;
+    systemd.services.nixnet-mesh-gateway-apitoken-unseal =
+      unseal "mesh-gateway API token" cfg.apiTokenSecret
+        cfg.apiTokenRuntimeFile;
 
     systemd.services.nixnet-mesh-gateway = {
       description = "nixnet mesh-gateway — one process, N overlay identities forwarded into the host netns";

@@ -35,17 +35,39 @@ in
   behaviours = [ "RADIO-5" ];
   requiresModules = [ "wireless.nix" ];
   requiresOptions = [
-    [ "nixnet" "wireless" "enable" ]
-    [ "nixnet" "wireless" "networks" "secretFile" ]
-    [ "nixnet" "wireless" "profileDirectory" ]
-    [ "nixnet" "interfaces" "addressing" "v4" ]
+    [
+      "nixnet"
+      "wireless"
+      "enable"
+    ]
+    [
+      "nixnet"
+      "wireless"
+      "networks"
+      "secretFile"
+    ]
+    [
+      "nixnet"
+      "wireless"
+      "profileDirectory"
+    ]
+    [
+      "nixnet"
+      "interfaces"
+      "addressing"
+      "v4"
+    ]
   ];
 
   test = { modules, baseline }: {
     name = "nixnet-wireless-secret-handling";
 
     nodes.machine = { lib, ... }: {
-      imports = [ modules.core modules.wireless baseline ];
+      imports = [
+        modules.core
+        modules.wireless
+        baseline
+      ];
 
       # One virtual radio, so the declared interface is a device this machine really has.
       boot.kernelModules = [ "mac80211_hwsim" ];
@@ -61,7 +83,10 @@ in
         description = "Provision the disposable test pre-shared key";
         wantedBy = [ "multi-user.target" ];
         before = [ "nixnet-wireless-profiles.service" ];
-        serviceConfig = { Type = "oneshot"; RemainAfterExit = true; };
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+        };
         script = ''
           install -d -m 0700 /run/test-secrets
           printf '%s\n' '${passphrase}' > /run/test-secrets/wlan
@@ -69,11 +94,18 @@ in
         '';
       };
 
-      nixnet.interfaces.wlan0.addressing = { v4 = "dhcp"; v6 = "slaac"; };
+      nixnet.interfaces.wlan0.addressing = {
+        v4 = "dhcp";
+        v6 = "slaac";
+      };
 
       nixnet.wireless = {
         enable = true;
-        radios.wifi0 = { interface = "wlan0"; kind = "wifi"; priority = 10; };
+        radios.wifi0 = {
+          interface = "wlan0";
+          kind = "wifi";
+          priority = 10;
+        };
         networks.home = {
           radio = "wifi0";
           ssid = "nixnet-vm-absent-network";
@@ -81,7 +113,10 @@ in
           secretFile = "/run/test-secrets/wlan";
           autoconnect = false;
         };
-        powerPolicy = { onBattery = "all"; onAc = "all"; };
+        powerPolicy = {
+          onBattery = "all";
+          onAc = "all";
+        };
       };
     };
 
@@ -151,34 +186,54 @@ in
     '';
   };
 
-  refusals = { modules, evalBaseline }:
+  refusals =
+    { modules, evalBaseline }:
     let
       base = {
         networking.networkmanager.enable = true;
-        nixnet.interfaces.wlan0.addressing = { v4 = "dhcp"; v6 = "slaac"; };
+        nixnet.interfaces.wlan0.addressing = {
+          v4 = "dhcp";
+          v6 = "slaac";
+        };
         nixnet.wireless = {
           enable = true;
-          radios.wifi0 = { interface = "wlan0"; kind = "wifi"; priority = 10; };
+          radios.wifi0 = {
+            interface = "wlan0";
+            kind = "wifi";
+            priority = 10;
+          };
         };
       };
       host = network: [
         modules.core
         modules.wireless
         base
-        { nixnet.wireless.networks.home = { radio = "wifi0"; ssid = "example-net"; } // network; }
+        {
+          nixnet.wireless.networks.home = {
+            radio = "wifi0";
+            ssid = "example-net";
+          }
+          // network;
+        }
       ];
     in
     [
       {
         name = "control-a-runtime-path-evaluates-clean";
-        modules = host { security = "sae"; secretFile = "/run/secrets/wlan"; };
+        modules = host {
+          security = "sae";
+          secretFile = "/run/secrets/wlan";
+        };
         expect = null;
       }
       {
         name = "a-secretFile-in-the-store-is-refused";
         # The shape that actually happens: an interpolated Nix path, which reads as a path and IS
         # a store path. `types.str` already stops the un-interpolated form at the type checker.
-        modules = host { security = "sae"; secretFile = "${pkgs.writeText "psk" "not-a-real-key"}"; };
+        modules = host {
+          security = "sae";
+          secretFile = "${pkgs.writeText "psk" "not-a-real-key"}";
+        };
         expect = "points `secretFile` into the Nix store";
       }
       {
@@ -188,12 +243,18 @@ in
       }
       {
         name = "an-open-network-carrying-a-key-is-refused";
-        modules = host { security = "open"; secretFile = "/run/secrets/wlan"; };
+        modules = host {
+          security = "open";
+          secretFile = "/run/secrets/wlan";
+        };
         expect = "together with a `secretFile`";
       }
       {
         name = "a-relative-secretFile-is-refused";
-        modules = host { security = "sae"; secretFile = "secrets/wlan"; };
+        modules = host {
+          security = "sae";
+          secretFile = "secrets/wlan";
+        };
         expect = "not an absolute path";
       }
     ];

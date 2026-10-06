@@ -79,10 +79,14 @@ rec {
   #
   # `system-manager.*` exists only under system-manager. `system.defaults.*` exists only under
   # nix-darwin (NixOS declares `system`, never `system.defaults`). Anything else is real NixOS.
-  backendOf = options:
-    if options ? system-manager then "system-manager"
-    else if options ? system.defaults then "nix-darwin"
-    else "nixos";
+  backendOf =
+    options:
+    if options ? system-manager then
+      "system-manager"
+    else if options ? system.defaults then
+      "nix-darwin"
+    else
+      "nixos";
 
   # ── Resolving a selection ───────────────────────────────────────────────────────────────────
   #
@@ -90,26 +94,41 @@ rec {
   # an error and not silence: the caller is expected to say it, in a warning or an option
   # description, because a backend that cannot satisfy a selection and a backend that satisfied it
   # must not look the same from outside.
-  resolve = { pkgs, options, names }:
+  resolve =
+    {
+      pkgs,
+      options,
+      names,
+    }:
     let
       backend = backendOf options;
-      entries = map (name: { inherit name; attr = tools.${name}.${backend}; }) names;
+      entries = map (name: {
+        inherit name;
+        attr = tools.${name}.${backend};
+      }) names;
     in
     {
       inherit backend;
 
-      packages = map (e: lib.getAttrFromPath (lib.splitString "." e.attr) pkgs)
-        (lib.filter (e: e.attr != null) entries);
+      packages = map (e: lib.getAttrFromPath (lib.splitString "." e.attr) pkgs) (
+        lib.filter (e: e.attr != null) entries
+      );
 
       unavailable = map (e: e.name) (lib.filter (e: e.attr == null) entries);
     };
 
   # The warning a consumer emits for an unsatisfiable selection. Here rather than in each module so
   # the two modules cannot drift into saying different things about the same fact.
-  unavailableWarning = { option, backend, unavailable }: ''
-    ${option}: this backend (${backend}) has no ${lib.concatStringsSep ", " unavailable}, so
-    nothing was installed for ${if lib.length unavailable == 1 then "it" else "them"}. The ruleset
-    is still enforced; only the means to READ it from this host is missing. Set `${option} = [ ];`
-    to state that you know, or inspect the ruleset from somewhere that has the tool.
-  '';
+  unavailableWarning =
+    {
+      option,
+      backend,
+      unavailable,
+    }:
+    ''
+      ${option}: this backend (${backend}) has no ${lib.concatStringsSep ", " unavailable}, so
+      nothing was installed for ${if lib.length unavailable == 1 then "it" else "them"}. The ruleset
+      is still enforced; only the means to READ it from this host is missing. Set `${option} = [ ];`
+      to state that you know, or inspect the ruleset from somewhere that has the tool.
+    '';
 }

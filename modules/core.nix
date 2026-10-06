@@ -16,7 +16,13 @@
 # merging. Core has no provider registry and no provider-specific code;
 # see docs/providers.md.
 
-{ lib, config, pkgs, options, ... }:
+{
+  lib,
+  config,
+  pkgs,
+  options,
+  ...
+}:
 
 with lib;
 
@@ -46,7 +52,12 @@ let
   probeType = types.submodule {
     options = {
       method = mkOption {
-        type = types.enum [ "tcp" "icmp" "http" "exec" ];
+        type = types.enum [
+          "tcp"
+          "icmp"
+          "http"
+          "exec"
+        ];
         default = "tcp";
         description = "How this transport is health-checked each tick.";
       };
@@ -135,71 +146,73 @@ let
     };
   };
 
-  transportType = types.submodule ({ config, ... }: {
-    options = {
-      id = mkOption {
-        type = types.nullOr types.str;
-        default = null;
-        description = ''
-          Stable identity for persisted health state within this peer or
-          uplink. List order is never identity. When null, nixnetd derives a
-          deterministic ID from the path-defining fields (provider,
-          interface, address and probe target/method). Set this explicitly
-          when two transports intentionally have the same mechanism shape.
-        '';
+  transportType = types.submodule (
+    { config, ... }: {
+      options = {
+        id = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = ''
+            Stable identity for persisted health state within this peer or
+            uplink. List order is never identity. When null, nixnetd derives a
+            deterministic ID from the path-defining fields (provider,
+            interface, address and probe target/method). Set this explicitly
+            when two transports intentionally have the same mechanism shape.
+          '';
+        };
+
+        address = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = ''
+            A concrete reachable address for this transport. Peer
+            transports: required unless supplied dynamically by a
+            provider's exec probe (the `address` field of its JSON envelope,
+            see docs/providers.md). Uplink
+            transports: usually left null — `probe.target` (reached via
+            `interface`) is what's actually probed there.
+          '';
+        };
+
+        interface = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = ''
+            Local egress interface this transport is bound to. Required for
+            uplink transports (this is *what* is being selected between —
+            enforced by `assertions` below). Optional for peer transports,
+            to pin a probe to a specific NIC.
+          '';
+        };
+
+        priority = mkOption {
+          type = types.int;
+          description = "Lower number = more preferred, among currently-healthy candidates.";
+        };
+
+        providerId = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = "Observability tag only, e.g. \"netbird\". Never read by core logic.";
+        };
+
+        probe = mkOption {
+          type = probeType;
+          default = { };
+        };
       };
 
-      address = mkOption {
-        type = types.nullOr types.str;
-        default = null;
-        description = ''
-          A concrete reachable address for this transport. Peer
-          transports: required unless supplied dynamically by a
-          provider's exec probe (the `address` field of its JSON envelope,
-          see docs/providers.md). Uplink
-          transports: usually left null — `probe.target` (reached via
-          `interface`) is what's actually probed there.
-        '';
+      # target defaults to address, for every transport (peer or uplink
+      # alike — this submodule is shared, see the shared-transport-submodule
+      # comment above). For uplinks, address is normally null, so this default
+      # just leaves target null too, same as if there were no default at
+      # all; the assertion in the parent module is what actually enforces
+      # "required for uplinks."
+      config = {
+        probe.target = mkDefault config.address;
       };
-
-      interface = mkOption {
-        type = types.nullOr types.str;
-        default = null;
-        description = ''
-          Local egress interface this transport is bound to. Required for
-          uplink transports (this is *what* is being selected between —
-          enforced by `assertions` below). Optional for peer transports,
-          to pin a probe to a specific NIC.
-        '';
-      };
-
-      priority = mkOption {
-        type = types.int;
-        description = "Lower number = more preferred, among currently-healthy candidates.";
-      };
-
-      providerId = mkOption {
-        type = types.nullOr types.str;
-        default = null;
-        description = "Observability tag only, e.g. \"netbird\". Never read by core logic.";
-      };
-
-      probe = mkOption {
-        type = probeType;
-        default = { };
-      };
-    };
-
-    # target defaults to address, for every transport (peer or uplink
-    # alike — this submodule is shared, see the shared-transport-submodule
-    # comment above). For uplinks, address is normally null, so this default
-    # just leaves target null too, same as if there were no default at
-    # all; the assertion in the parent module is what actually enforces
-    # "required for uplinks."
-    config = {
-      probe.target = mkDefault config.address;
-    };
-  });
+    }
+  );
 
   hysteresisType = types.submodule {
     options.minHoldMs = mkOption {
@@ -272,7 +285,10 @@ let
         default = { };
       };
       onAllDown = mkOption {
-        type = types.enum [ "lastKnownGood" "unpublish" ];
+        type = types.enum [
+          "lastKnownGood"
+          "unpublish"
+        ];
         default = "lastKnownGood";
         description = ''
           lastKnownGood: keep publishing the last address that was ever up
@@ -329,7 +345,10 @@ let
       addresses = mkOption {
         type = types.attrsOf types.str;
         default = { };
-        example = { lan = "192.0.2.10"; overlay = "198.51.100.10"; };
+        example = {
+          lan = "192.0.2.10";
+          overlay = "198.51.100.10";
+        };
         description = ''
           Every address this interface is DECLARED to answer to, keyed by
           role rather than a fixed column set -- one host's interface has
@@ -380,23 +399,26 @@ let
 
   looksLikeMac = s: builtins.match "([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}" s != null;
 
-  malformedMacs = flatten (mapAttrsToList
-    (name: i:
+  malformedMacs = flatten (
+    mapAttrsToList (
+      name: i:
       optional (i.mac != null && !(looksLikeMac i.mac))
-        "nixnet.interfaces.${name}.mac = \"${i.mac}\" is not six colon-separated hex octets (e.g. \"aa:bb:cc:dd:ee:ff\").")
-    cfg.interfaces);
+        "nixnet.interfaces.${name}.mac = \"${i.mac}\" is not six colon-separated hex octets (e.g. \"aa:bb:cc:dd:ee:ff\")."
+    ) cfg.interfaces
+  );
 
   # Every (interface, role, address) triple flattened into one list, so
   # duplicate detection below is a single group-by rather than an O(n^2)
   # pairwise comparison across interfaces.
-  allInterfaceAddresses = flatten (mapAttrsToList
-    (name: i: mapAttrsToList (role: addr: { inherit name role addr; }) i.addresses)
-    cfg.interfaces);
+  allInterfaceAddresses = flatten (
+    mapAttrsToList (
+      name: i: mapAttrsToList (role: addr: { inherit name role addr; }) i.addresses
+    ) cfg.interfaces
+  );
 
-  addressOccurrences = foldl'
-    (acc: a: acc // { ${a.addr} = (acc.${a.addr} or [ ]) ++ [ "${a.name}.${a.role}" ]; })
-    { }
-    allInterfaceAddresses;
+  addressOccurrences = foldl' (
+    acc: a: acc // { ${a.addr} = (acc.${a.addr} or [ ]) ++ [ "${a.name}.${a.role}" ]; }
+  ) { } allInterfaceAddresses;
 
   duplicateInterfaceAddresses = filterAttrs (_: locs: length locs > 1) addressOccurrences;
 
@@ -424,7 +446,11 @@ let
       assertion = duplicateInterfaceAddresses == { };
       message = ''
         nixnet.interfaces has the same address declared on more than one
-        interface: ${concatStringsSep "; " (mapAttrsToList (addr: locs: "${addr} on ${concatStringsSep ", " locs}") duplicateInterfaceAddresses)}.
+        interface: ${
+          concatStringsSep "; " (
+            mapAttrsToList (addr: locs: "${addr} on ${concatStringsSep ", " locs}") duplicateInterfaceAddresses
+          )
+        }.
         Two different NICs on the SAME host answering to the identical
         address is overwhelmingly a copy-paste mistake, not a real
         configuration (a genuinely-shared address spans hosts, not two
@@ -442,10 +468,15 @@ let
       };
       hysteresis = mkOption {
         type = hysteresisType;
-        default = { minHoldMs = 15000; };
+        default = {
+          minHoldMs = 15000;
+        };
       };
       publish = {
-        routeMetric = mkOption { type = types.bool; default = true; };
+        routeMetric = mkOption {
+          type = types.bool;
+          default = true;
+        };
         metricBase = mkOption {
           type = types.ints.unsigned;
           default = 100;
@@ -494,8 +525,9 @@ let
   # seedHostsScript below). Only peers that both retain and declared a
   # bound appear; an absent key there means "unbounded", matching the
   # daemon's own reading of a null maxAgeSec.
-  seedMaxAgeBounds = mapAttrs (_: p: p.lastKnownGood.maxAgeSec)
-    (filterAttrs (_: p: p.lastKnownGood.maxAgeSec != null) retainingPeers);
+  seedMaxAgeBounds = mapAttrs (_: p: p.lastKnownGood.maxAgeSec) (
+    filterAttrs (_: p: p.lastKnownGood.maxAgeSec != null) retainingPeers
+  );
 
   # ---------------------------------------------------------------------
   # config.json rendering — the *only* interface between
@@ -508,18 +540,19 @@ let
       ipPath = "${pkgs.iproute2}/bin/ip";
       defaultProbe = cfg.daemon.defaultProbe;
     };
-    peers = mapAttrs
-      (_: p: {
-        inherit (p) hostnames transports onAllDown lastKnownGood;
-        hysteresis = p.hysteresis;
-      })
-      cfg.peers;
-    uplinks = mapAttrs
-      (_: u: {
-        inherit (u) transports publish;
-        hysteresis = u.hysteresis;
-      })
-      cfg.uplinks;
+    peers = mapAttrs (_: p: {
+      inherit (p)
+        hostnames
+        transports
+        onAllDown
+        lastKnownGood
+        ;
+      hysteresis = p.hysteresis;
+    }) cfg.peers;
+    uplinks = mapAttrs (_: u: {
+      inherit (u) transports publish;
+      hysteresis = u.hysteresis;
+    }) cfg.uplinks;
   };
 
   configJsonFile = pkgs.writeText "nixnet-config.json" (builtins.toJSON renderedConfig);
@@ -564,13 +597,13 @@ let
   # `environment.etc`. system-manager has none of those options, hence the
   # literal fallback there.
   staticPrefixFile =
-    if isSystemManager
-    then
+    if isSystemManager then
       pkgs.writeText "nixnet-static-hosts" ''
         127.0.0.1 localhost
         ::1 localhost
       ''
-    else pkgs.concatText "nixnet-static-hosts" config.networking.hostFiles;
+    else
+      pkgs.concatText "nixnet-static-hosts" config.networking.hostFiles;
 
   seedHostsScript = pkgs.writeShellScript "nixnet-seed-hosts" ''
     set -euo pipefail
@@ -713,8 +746,15 @@ in
     };
 
     daemon = {
-      stateDir = mkOption { type = types.path; default = "/var/lib/nixnet"; };
-      runtimeDir = mkOption { type = types.str; default = "nixnet"; description = "Under /run."; };
+      stateDir = mkOption {
+        type = types.path;
+        default = "/var/lib/nixnet";
+      };
+      runtimeDir = mkOption {
+        type = types.str;
+        default = "nixnet";
+        description = "Under /run.";
+      };
       hostsFile = mkOption {
         type = types.path;
         # NOT "${cfg.daemon.stateDir}/hosts" -- found 2026-07-25 in production (now historical:
@@ -751,10 +791,22 @@ in
       };
 
       defaultProbe = {
-        intervalMs = mkOption { type = types.ints.positive; default = 3000; };
-        timeoutMs = mkOption { type = types.ints.positive; default = 800; };
-        upThreshold = mkOption { type = types.ints.positive; default = 2; };
-        downThreshold = mkOption { type = types.ints.positive; default = 3; };
+        intervalMs = mkOption {
+          type = types.ints.positive;
+          default = 3000;
+        };
+        timeoutMs = mkOption {
+          type = types.ints.positive;
+          default = 800;
+        };
+        upThreshold = mkOption {
+          type = types.ints.positive;
+          default = 2;
+        };
+        downThreshold = mkOption {
+          type = types.ints.positive;
+          default = 3;
+        };
       };
     };
 
@@ -807,305 +859,321 @@ in
   # unchecked).
   config = mkMerge [
     { assertions = interfaceAssertions; }
-    (mkIf cfg.enable ({
-    assertions = [
+    (mkIf cfg.enable (
       {
-        assertion =
-          let allNames = concatMap (p: p.hostnames) (attrValues cfg.peers);
-          in length allNames == length (unique allNames);
-        message = ''
-          nixnet.peers.*.hostnames has a duplicate entry across
-          two different peers. Silently colliding entries in a shared
-          namespace like /etc/hosts is exactly the kind of failure nixnet
-          exists to prevent, not reproduce -- rename one of them.
+        assertions = [
+          {
+            assertion =
+              let
+                allNames = concatMap (p: p.hostnames) (attrValues cfg.peers);
+              in
+              length allNames == length (unique allNames);
+            message = ''
+              nixnet.peers.*.hostnames has a duplicate entry across
+              two different peers. Silently colliding entries in a shared
+              namespace like /etc/hosts is exactly the kind of failure nixnet
+              exists to prevent, not reproduce -- rename one of them.
+            '';
+          }
+          {
+            assertion = hasPrefix "/var/lib/" (toString cfg.daemon.stateDir);
+            message = ''
+              nixnet.daemon.stateDir (${toString cfg.daemon.stateDir}) must
+              live under /var/lib/ -- the systemd unit uses StateDirectory=,
+              which systemd only ever creates under /var/lib/ and which is
+              what gives the fixed user nixnetd runs as correct ownership of
+              it. A path elsewhere would silently keep the *directory name*
+              but not actually point at the location you configured.
+            '';
+          }
+        ]
+        ++ (flatten (
+          mapAttrsToList (
+            name: u:
+            imap0 (i: t: {
+              assertion = t.interface != null;
+              message = "nixnet.uplinks.${name}.transports[${toString i}]: interface is required for uplink transports.";
+            }) u.transports
+          ) cfg.uplinks
+        ))
+        ++ (flatten (
+          mapAttrsToList (
+            name: u:
+            imap0 (i: t: {
+              assertion = t.probe.method == "exec" || t.probe.target != null;
+              message = "nixnet.uplinks.${name}.transports[${toString i}]: probe.target (or probe.method = \"exec\") is required -- address has no default for uplinks.";
+            }) u.transports
+          ) cfg.uplinks
+        ))
+        ++ (flatten (
+          mapAttrsToList (
+            peerOrUplinkName: g:
+            imap0 (i: t: {
+              assertion = t.probe.method != "exec" || t.probe.exec != null;
+              message = "${peerOrUplinkName}.transports[${toString i}]: probe.method = \"exec\" requires probe.exec.";
+            }) g.transports
+          ) (cfg.peers // cfg.uplinks)
+        ));
+
+        # STALE-2: a WARNING and not an assertion, deliberately. Refusing to
+        # evaluate would make a bound mandatory, and no number is defensible
+        # from here -- the tolerance belongs to whatever consumes the name. But
+        # an unbounded last-known-good is a defect with a measured cost (eleven
+        # days of a dead address resolving as fact, see lastKnownGoodType
+        # above), so it has to be chosen out loud rather than inherited from a
+        # default that reads as harmless.
+        warnings = optional (unboundedPeers != [ ]) ''
+          nixnet: ${concatStringsSep ", " (map (n: "nixnet.peers.${n}") unboundedPeers)}
+          will keep publishing their last-known-good address forever once every
+          transport is down -- lastKnownGood.maxAgeSec is null, so nothing ever
+          expires the entry. A dead address that keeps resolving is worse than a
+          name that stops resolving: the first is a falsehood consumers cannot
+          detect, the second is a failure they can. Set
+          lastKnownGood.maxAgeSec to however long that name's consumers can
+          usefully retry, or onAllDown = "unpublish" to withdraw immediately.
         '';
+
+        environment.etc."nixnet/config.json".source = configJsonFile;
+
+        # Same pattern nixpkgs's own systemd-resolved module uses for
+        # /etc/resolv.conf -> /run/systemd/resolve/stub-resolv.conf: point a
+        # normally store-symlinked /etc file at a runtime-writable path
+        # instead. Loudly documented here, not a silent takeover.
+        #
+        # mkForce replaces the WHOLE attrset (not just `source`), so any
+        # option this feature needs MUST be set HERE, in this same literal --
+        # a sibling module contributing e.g. `environment.etc.hosts.
+        # replaceExisting = true` separately gets silently discarded back to
+        # its default by this mkForce, not merged (verified via
+        # lib.evalModules: a consumer override there evaluates to the
+        # default regardless). `replaceExisting` only exists as an option on
+        # the system-manager backend (real NixOS's environment.etc has no
+        # such field -- it always reconciles /etc from scratch on activation
+        # instead, so there's nothing to set there); system-manager needs it
+        # unconditionally true for this entry specifically, because /etc/hosts
+        # already exists, unmanaged, on essentially every real distro
+        # system-manager bolts onto -- without it, system-manager just warns
+        # and leaves the pre-existing file alone, silently no-op'ing this
+        # entire feature.
+        environment.etc.hosts = mkForce (
+          {
+            source = cfg.daemon.hostsFile;
+          }
+          // optionalAttrs isSystemManager {
+            replaceExisting = true;
+          }
+        );
+
+        # nixnetd's own fixed identity (replaces DynamicUser=true -- see
+        # systemd.services.nixnetd's own comment below for why DynamicUser never
+        # actually worked here). A plain system user/group: nixnetd owns
+        # cfg.daemon.stateDir and the hostsFile sibling directory (both chowned
+        # to it, see seedHostsScript above and StateDirectory= below), needs no
+        # login shell and no home directory of its own.
+        users.users.nixnetd = {
+          isSystemUser = true;
+          group = "nixnetd";
+          description = "nixnet transport failover daemon";
+        };
+        users.groups.nixnetd = { };
+
+        # system-manager: no `system.activationScripts.<name>` at all (only a
+        # fixed, non-extensible `.users` stub -- see options.nixnet's
+        # `isSystemManager` note above), so the same seeding logic runs as an
+        # ordinary oneshot unit instead, ordered before nixnetd via the
+        # `before`/`wants` wiring nixnetd itself carries below (added
+        # unconditionally -- a harmless dangling unit reference on NixOS, where
+        # this service doesn't exist and the activation script above already
+        # covers it). Also ordered after userborn.service -- system-manager's own
+        # user-creation step -- so "nixnetd" reliably exists by the time this
+        # script's chown runs (see seedHostsScript's own comment on why an
+        # earlier, unordered call is allowed to have that chown no-op instead).
+        # Harmless on NixOS too: userborn.service doesn't exist there, so this
+        # is the same kind of no-op dangling reference nixnetd's own `after`
+        # below already relies on.
+        systemd.services.nixnet-seed-hosts = mkIf isSystemManager {
+          description = "Seed cfg.daemon.hostsFile before nixnetd's first tick (system-manager backend)";
+          before = [ "nixnetd.service" ];
+          after = [ "userborn.service" ];
+          wantedBy = [ "multi-user.target" ];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+            ExecStart = "${seedHostsScript}";
+          };
+        };
+
+        systemd.services.nixnetd = {
+          description = "nixnet transport failover daemon";
+          # On NixOS, no explicit ordering against the hosts-seeding activation
+          # script is needed (see the comment on system.activationScripts
+          # above -- activation isn't a systemd unit, it already completes
+          # first). On system-manager, nixnet-seed-hosts.service above needs
+          # explicit ordering, which these two lines provide; referencing a
+          # unit that doesn't exist (the NixOS case) is a harmless no-op.
+          after = [
+            "network.target"
+            "nixnet-seed-hosts.service"
+          ];
+          wants = [ "nixnet-seed-hosts.service" ];
+          wantedBy = [ "multi-user.target" ];
+
+          serviceConfig = {
+            ExecStart = "${cfg.package}/bin/nixnetd -config /etc/nixnet/config.json";
+            # NOT DynamicUser=true. Found live in production 2026-08-01: the
+            # boot-time seed script (seedHostsScript above) runs as root and
+            # creates hostsFile before nixnetd's first tick, every single boot.
+            # A DynamicUser's UID is freshly allocated per boot and owns
+            # neither that file nor its directory, so nixnetd's own atomic
+            # write-tmp-then-rename (Rust: `NamedTempFile::persist`, a
+            # rename(2)) hit EPERM on every single publish attempt --
+            # unconditionally, not intermittently: POSIX's sticky-bit rule
+            # (the directory was mode 1777) restricts unlink/rename to the
+            # file's owner, the directory's owner, or a privileged process,
+            # and a non-root DynamicUser is never any of those against a
+            # root-owned file. This was reasoned as "same model as /tmp" when
+            # written; that model is backwards -- /tmp's sticky bit exists
+            # specifically to STOP a non-owner from doing exactly the rename
+            # nixnetd needed to do. The daemon had never once successfully
+            # published a winner since hostsFile was moved outside
+            # StateDirectory (2026-07-25); only the boot-time seed's own
+            # content (or nothing) was ever visible in /etc/hosts. A fixed
+            # user closes this for good: nixnetd owns the file and directory
+            # outright (chowned by the seed script, see above), so the rename
+            # is always same-owner and sticky bit is a non-issue. See
+            # ../checks/default.nix's "nixnetd-fixed-user" checks for the
+            # regression test.
+            User = "nixnetd";
+            Group = "nixnetd";
+            RuntimeDirectory = cfg.daemon.runtimeDir;
+            # StateDirectory= is relative to /var/lib. Preserve the complete
+            # relative path: baseNameOf silently redirected a configured
+            # /var/lib/nixnet/state to /var/lib/state.
+            StateDirectory = removePrefix "/var/lib/" (toString cfg.daemon.stateDir);
+            NoNewPrivileges = true;
+            ProtectSystem = "strict";
+            ReadWritePaths = [
+              "/run/${cfg.daemon.runtimeDir}"
+              cfg.daemon.stateDir
+              (dirOf cfg.daemon.hostsFile)
+            ];
+            AmbientCapabilities =
+              (optional needsNetAdmin "CAP_NET_ADMIN") ++ (optional needsNetRaw "CAP_NET_RAW");
+            Restart = "always";
+            RestartSec = 1;
+            WatchdogSec = 10; # heartbeat interval is WATCHDOG_USEC/2, see internal/sdnotify
+            NotifyAccess = "main";
+            Type = "notify";
+          };
+        };
       }
-      {
-        assertion = hasPrefix "/var/lib/" (toString cfg.daemon.stateDir);
-        message = ''
-          nixnet.daemon.stateDir (${toString cfg.daemon.stateDir}) must
-          live under /var/lib/ -- the systemd unit uses StateDirectory=,
-          which systemd only ever creates under /var/lib/ and which is
-          what gives the fixed user nixnetd runs as correct ownership of
-          it. A path elsewhere would silently keep the *directory name*
-          but not actually point at the location you configured.
-        '';
-      }
-    ]
-    ++ (flatten (mapAttrsToList
-      (name: u: imap0
-        (i: t: {
-          assertion = t.interface != null;
-          message = "nixnet.uplinks.${name}.transports[${toString i}]: interface is required for uplink transports.";
-        })
-        u.transports)
-      cfg.uplinks))
-    ++ (flatten (mapAttrsToList
-      (name: u: imap0
-        (i: t: {
-          assertion = t.probe.method == "exec" || t.probe.target != null;
-          message = "nixnet.uplinks.${name}.transports[${toString i}]: probe.target (or probe.method = \"exec\") is required -- address has no default for uplinks.";
-        })
-        u.transports)
-      cfg.uplinks))
-    ++ (flatten (mapAttrsToList
-      (peerOrUplinkName: g: imap0
-        (i: t: {
-          assertion = t.probe.method != "exec" || t.probe.exec != null;
-          message = "${peerOrUplinkName}.transports[${toString i}]: probe.method = \"exec\" requires probe.exec.";
-        })
-        g.transports)
-      (cfg.peers // cfg.uplinks)));
+      # NixOS only: an activation script -- runs synchronously,
+      # to completion, before systemd starts any unit on a fresh boot; on a
+      # `nixos-rebuild switch` (not a fresh boot) activation runs synchronously
+      # too, ahead of restarting changed units. Merged in via `//` (a plain Nix
+      # conditional on the ATTRSET ITSELF), not `mkIf` wrapping the value --
+      # system-manager's `system.activationScripts` is a fixed-field submodule
+      # (only `.users`/`.setupSecrets`/`.generate-age-key` are declared there,
+      # not an extensible `attrsOf`), so an `mkIf false { nixnetSeedHosts = ...;
+      # }` assigned to it STILL throws "option does not exist" -- the module
+      # system's submodule merge walks a definition's structural KEYS to check
+      # them against declared options independent of the mkIf condition's truth
+      # value. `optionalAttrs` avoids this because when its condition is false
+      # the `system` key is simply ABSENT from this module's contributed
+      # attrset entirely, so there is no definition to check in the first
+      # place. (Verified empirically against a real system-manager consumer
+      # target -- an `mkIf isSystemManager`-wrapped version of this same block
+      # still failed eval with exactly that error.)
+      // (optionalAttrs (!isSystemManager) {
+        system.activationScripts.nixnetSeedHosts = {
+          text = "${seedHostsScript}";
+          deps = [ ];
+        };
+      })
+      # system-manager only: the actual fix for the etc-activation ordering bug
+      # (see the README's "Non-NixOS hosts (via `system-manager`)" section).
+      # system-manager-engine's activate() runs, in order: (1)
+      # preActivationAssertions, (2) etc-file activation, (3) systemd-tmpfiles
+      # --create (i.e. systemd.tmpfiles.rules), (4) systemd services -- so both
+      # nixnet-seed-hosts.service (a systemd service, step 4) AND a
+      # systemd.tmpfiles.rules entry (step 3) run strictly AFTER step 2, too
+      # late to help environment.etc.hosts's own resolution at step 2 (verified
+      # by reading system-manager-engine's own source, crates/system-manager-
+      # engine/src/activate.rs and .../activate/etc_files.rs: it resolves every
+      # symlink-mode /etc entry via `fs::canonicalize`, which errors on a
+      # dangling target, and -- critically -- ONE such error there aborts
+      # collection of the ENTIRE etc file list, so nothing under /etc gets
+      # activated at all that run, not just this one entry).
+      #
+      # `system-manager.preActivationAssertions.<name>.script` is the one hook
+      # that genuinely runs BEFORE step 2 (it's step 0, gating whether
+      # activation proceeds past its own success/failure at all) -- despite the
+      # "assertions" name, its `script` is just an arbitrary shell string run
+      # for effect, so it's used here to guarantee cfg.daemon.hostsFile exists
+      # as a real file (reusing seedHostsScript itself, so it's the SAME
+      # real/best-effort-last-known-good content nixnet-seed-hosts.service
+      # produces, not a bare placeholder) before system-manager-engine ever
+      # tries to canonicalize environment.etc.hosts's symlink chain. Combined
+      # with hostsFile now living under stateDir (/var/lib, survives reboots --
+      # see the option's own doc comment) rather than runtimeDir (/run, wiped
+      # every boot), this only needs to actually fire on the very first
+      # activation ever performed for a given host; every activation after
+      # that, the file this script would create already exists from either a
+      # previous run of this same script or from nixnetd's own last session.
+      #
+      # Uses the SAME `optionalAttrs isSystemManager` (not `mkIf`) pattern as
+      # the NixOS-only activationScripts block above, for the identical reason:
+      # `system-manager.preActivationAssertions` is an option namespace that
+      # simply doesn't exist under real NixOS at all, and assigning into an
+      # undeclared option path throws regardless of any mkIf wrapping.
+      // (optionalAttrs isSystemManager {
+        system-manager.preActivationAssertions.nixnetSeedHosts = {
+          enable = true;
+          script = "${seedHostsScript}";
+        };
 
-    # STALE-2: a WARNING and not an assertion, deliberately. Refusing to
-    # evaluate would make a bound mandatory, and no number is defensible
-    # from here -- the tolerance belongs to whatever consumes the name. But
-    # an unbounded last-known-good is a defect with a measured cost (eleven
-    # days of a dead address resolving as fact, see lastKnownGoodType
-    # above), so it has to be chosen out loud rather than inherited from a
-    # default that reads as harmless.
-    warnings = optional (unboundedPeers != [ ]) ''
-      nixnet: ${concatStringsSep ", " (map (n: "nixnet.peers.${n}") unboundedPeers)}
-      will keep publishing their last-known-good address forever once every
-      transport is down -- lastKnownGood.maxAgeSec is null, so nothing ever
-      expires the entry. A dead address that keeps resolving is worse than a
-      name that stops resolving: the first is a falsehood consumers cannot
-      detect, the second is a failure they can. Set
-      lastKnownGood.maxAgeSec to however long that name's consumers can
-      usefully retry, or onAllDown = "unpublish" to withdraw immediately.
-    '';
-
-    environment.etc."nixnet/config.json".source = configJsonFile;
-
-    # Same pattern nixpkgs's own systemd-resolved module uses for
-    # /etc/resolv.conf -> /run/systemd/resolve/stub-resolv.conf: point a
-    # normally store-symlinked /etc file at a runtime-writable path
-    # instead. Loudly documented here, not a silent takeover.
-    #
-    # mkForce replaces the WHOLE attrset (not just `source`), so any
-    # option this feature needs MUST be set HERE, in this same literal --
-    # a sibling module contributing e.g. `environment.etc.hosts.
-    # replaceExisting = true` separately gets silently discarded back to
-    # its default by this mkForce, not merged (verified via
-    # lib.evalModules: a consumer override there evaluates to the
-    # default regardless). `replaceExisting` only exists as an option on
-    # the system-manager backend (real NixOS's environment.etc has no
-    # such field -- it always reconciles /etc from scratch on activation
-    # instead, so there's nothing to set there); system-manager needs it
-    # unconditionally true for this entry specifically, because /etc/hosts
-    # already exists, unmanaged, on essentially every real distro
-    # system-manager bolts onto -- without it, system-manager just warns
-    # and leaves the pre-existing file alone, silently no-op'ing this
-    # entire feature.
-    environment.etc.hosts = mkForce ({
-      source = cfg.daemon.hostsFile;
-    } // optionalAttrs isSystemManager {
-      replaceExisting = true;
-    });
-
-    # nixnetd's own fixed identity (replaces DynamicUser=true -- see
-    # systemd.services.nixnetd's own comment below for why DynamicUser never
-    # actually worked here). A plain system user/group: nixnetd owns
-    # cfg.daemon.stateDir and the hostsFile sibling directory (both chowned
-    # to it, see seedHostsScript above and StateDirectory= below), needs no
-    # login shell and no home directory of its own.
-    users.users.nixnetd = {
-      isSystemUser = true;
-      group = "nixnetd";
-      description = "nixnet transport failover daemon";
-    };
-    users.groups.nixnetd = { };
-
-    # system-manager: no `system.activationScripts.<name>` at all (only a
-    # fixed, non-extensible `.users` stub -- see options.nixnet's
-    # `isSystemManager` note above), so the same seeding logic runs as an
-    # ordinary oneshot unit instead, ordered before nixnetd via the
-    # `before`/`wants` wiring nixnetd itself carries below (added
-    # unconditionally -- a harmless dangling unit reference on NixOS, where
-    # this service doesn't exist and the activation script above already
-    # covers it). Also ordered after userborn.service -- system-manager's own
-    # user-creation step -- so "nixnetd" reliably exists by the time this
-    # script's chown runs (see seedHostsScript's own comment on why an
-    # earlier, unordered call is allowed to have that chown no-op instead).
-    # Harmless on NixOS too: userborn.service doesn't exist there, so this
-    # is the same kind of no-op dangling reference nixnetd's own `after`
-    # below already relies on.
-    systemd.services.nixnet-seed-hosts = mkIf isSystemManager {
-      description = "Seed cfg.daemon.hostsFile before nixnetd's first tick (system-manager backend)";
-      before = [ "nixnetd.service" ];
-      after = [ "userborn.service" ];
-      wantedBy = [ "multi-user.target" ];
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-        ExecStart = "${seedHostsScript}";
-      };
-    };
-
-    systemd.services.nixnetd = {
-      description = "nixnet transport failover daemon";
-      # On NixOS, no explicit ordering against the hosts-seeding activation
-      # script is needed (see the comment on system.activationScripts
-      # above -- activation isn't a systemd unit, it already completes
-      # first). On system-manager, nixnet-seed-hosts.service above needs
-      # explicit ordering, which these two lines provide; referencing a
-      # unit that doesn't exist (the NixOS case) is a harmless no-op.
-      after = [ "network.target" "nixnet-seed-hosts.service" ];
-      wants = [ "nixnet-seed-hosts.service" ];
-      wantedBy = [ "multi-user.target" ];
-
-      serviceConfig = {
-        ExecStart = "${cfg.package}/bin/nixnetd -config /etc/nixnet/config.json";
-        # NOT DynamicUser=true. Found live in production 2026-08-01: the
-        # boot-time seed script (seedHostsScript above) runs as root and
-        # creates hostsFile before nixnetd's first tick, every single boot.
-        # A DynamicUser's UID is freshly allocated per boot and owns
-        # neither that file nor its directory, so nixnetd's own atomic
-        # write-tmp-then-rename (Rust: `NamedTempFile::persist`, a
-        # rename(2)) hit EPERM on every single publish attempt --
-        # unconditionally, not intermittently: POSIX's sticky-bit rule
-        # (the directory was mode 1777) restricts unlink/rename to the
-        # file's owner, the directory's owner, or a privileged process,
-        # and a non-root DynamicUser is never any of those against a
-        # root-owned file. This was reasoned as "same model as /tmp" when
-        # written; that model is backwards -- /tmp's sticky bit exists
-        # specifically to STOP a non-owner from doing exactly the rename
-        # nixnetd needed to do. The daemon had never once successfully
-        # published a winner since hostsFile was moved outside
-        # StateDirectory (2026-07-25); only the boot-time seed's own
-        # content (or nothing) was ever visible in /etc/hosts. A fixed
-        # user closes this for good: nixnetd owns the file and directory
-        # outright (chowned by the seed script, see above), so the rename
-        # is always same-owner and sticky bit is a non-issue. See
-        # ../checks/default.nix's "nixnetd-fixed-user" checks for the
-        # regression test.
-        User = "nixnetd";
-        Group = "nixnetd";
-        RuntimeDirectory = cfg.daemon.runtimeDir;
-        # StateDirectory= is relative to /var/lib. Preserve the complete
-        # relative path: baseNameOf silently redirected a configured
-        # /var/lib/nixnet/state to /var/lib/state.
-        StateDirectory = removePrefix "/var/lib/" (toString cfg.daemon.stateDir);
-        NoNewPrivileges = true;
-        ProtectSystem = "strict";
-        ReadWritePaths = [ "/run/${cfg.daemon.runtimeDir}" cfg.daemon.stateDir (dirOf cfg.daemon.hostsFile) ];
-        AmbientCapabilities =
-          (optional needsNetAdmin "CAP_NET_ADMIN")
-          ++ (optional needsNetRaw "CAP_NET_RAW");
-        Restart = "always";
-        RestartSec = 1;
-        WatchdogSec = 10; # heartbeat interval is WATCHDOG_USEC/2, see internal/sdnotify
-        NotifyAccess = "main";
-        Type = "notify";
-      };
-    };
-  }
-  # NixOS only: an activation script -- runs synchronously,
-  # to completion, before systemd starts any unit on a fresh boot; on a
-  # `nixos-rebuild switch` (not a fresh boot) activation runs synchronously
-  # too, ahead of restarting changed units. Merged in via `//` (a plain Nix
-  # conditional on the ATTRSET ITSELF), not `mkIf` wrapping the value --
-  # system-manager's `system.activationScripts` is a fixed-field submodule
-  # (only `.users`/`.setupSecrets`/`.generate-age-key` are declared there,
-  # not an extensible `attrsOf`), so an `mkIf false { nixnetSeedHosts = ...;
-  # }` assigned to it STILL throws "option does not exist" -- the module
-  # system's submodule merge walks a definition's structural KEYS to check
-  # them against declared options independent of the mkIf condition's truth
-  # value. `optionalAttrs` avoids this because when its condition is false
-  # the `system` key is simply ABSENT from this module's contributed
-  # attrset entirely, so there is no definition to check in the first
-  # place. (Verified empirically against a real system-manager consumer
-  # target -- an `mkIf isSystemManager`-wrapped version of this same block
-  # still failed eval with exactly that error.)
-  // (optionalAttrs (!isSystemManager) {
-    system.activationScripts.nixnetSeedHosts = {
-      text = "${seedHostsScript}";
-      deps = [ ];
-    };
-  })
-  # system-manager only: the actual fix for the etc-activation ordering bug
-  # (see the README's "Non-NixOS hosts (via `system-manager`)" section).
-  # system-manager-engine's activate() runs, in order: (1)
-  # preActivationAssertions, (2) etc-file activation, (3) systemd-tmpfiles
-  # --create (i.e. systemd.tmpfiles.rules), (4) systemd services -- so both
-  # nixnet-seed-hosts.service (a systemd service, step 4) AND a
-  # systemd.tmpfiles.rules entry (step 3) run strictly AFTER step 2, too
-  # late to help environment.etc.hosts's own resolution at step 2 (verified
-  # by reading system-manager-engine's own source, crates/system-manager-
-  # engine/src/activate.rs and .../activate/etc_files.rs: it resolves every
-  # symlink-mode /etc entry via `fs::canonicalize`, which errors on a
-  # dangling target, and -- critically -- ONE such error there aborts
-  # collection of the ENTIRE etc file list, so nothing under /etc gets
-  # activated at all that run, not just this one entry).
-  #
-  # `system-manager.preActivationAssertions.<name>.script` is the one hook
-  # that genuinely runs BEFORE step 2 (it's step 0, gating whether
-  # activation proceeds past its own success/failure at all) -- despite the
-  # "assertions" name, its `script` is just an arbitrary shell string run
-  # for effect, so it's used here to guarantee cfg.daemon.hostsFile exists
-  # as a real file (reusing seedHostsScript itself, so it's the SAME
-  # real/best-effort-last-known-good content nixnet-seed-hosts.service
-  # produces, not a bare placeholder) before system-manager-engine ever
-  # tries to canonicalize environment.etc.hosts's symlink chain. Combined
-  # with hostsFile now living under stateDir (/var/lib, survives reboots --
-  # see the option's own doc comment) rather than runtimeDir (/run, wiped
-  # every boot), this only needs to actually fire on the very first
-  # activation ever performed for a given host; every activation after
-  # that, the file this script would create already exists from either a
-  # previous run of this same script or from nixnetd's own last session.
-  #
-  # Uses the SAME `optionalAttrs isSystemManager` (not `mkIf`) pattern as
-  # the NixOS-only activationScripts block above, for the identical reason:
-  # `system-manager.preActivationAssertions` is an option namespace that
-  # simply doesn't exist under real NixOS at all, and assigning into an
-  # undeclared option path throws regardless of any mkIf wrapping.
-  // (optionalAttrs isSystemManager {
-    system-manager.preActivationAssertions.nixnetSeedHosts = {
-      enable = true;
-      script = "${seedHostsScript}";
-    };
-
-    # /etc/hosts management is silently useless if the host's own NSS
-    # config never actually reaches "files" for hostname lookups. Modern
-    # systemd-resolved defaults ship `hosts: resolve [!UNAVAIL=return]
-    # files ... dns` -- the [!UNAVAIL=return] means ANY answer from
-    # resolve (a successful DNS hit, NOT just success-or-fail) short-
-    # circuits NSS before "files" is ever consulted. On a split-horizon
-    # setup where DNS already answers a peer's hostname (e.g. via a VPN
-    # mesh's own DNS), nixnetd's carefully-computed winner in /etc/hosts
-    # is written correctly and then never read -- discovered exactly this
-    # way against a real deploy (DNS returned a mesh peer's overlay
-    # address for a hostname nixnetd had already resolved to the healthy
-    # LAN address). Rather than rewrite a file nixnet doesn't own, fail
-    # loudly at activation time with the fix, instead of a confusing
-    # mount/connect timeout discovered later -- same "enforce at
-    # declaration, not detection after the fact" principle as nixnas's
-    # persist-enforce.
-    system-manager.preActivationAssertions.nixnetNsswitchOrder = {
-      enable = true;
-      script = "${pkgs.writeShellScript "nixnet-nsswitch-check" ''
-        set -euo pipefail
-        line="$(grep '^hosts:' /etc/nsswitch.conf || true)"
-        if [ -z "$line" ]; then
-          exit 0   # no hosts: line at all -- not nixnet's problem to diagnose
-        fi
-        files_pos=$(echo "$line" | grep -bo '\bfiles\b' | head -1 | cut -d: -f1 || echo "")
-        resolve_pos=$(echo "$line" | grep -bo '\bresolve\b' | head -1 | cut -d: -f1 || echo "")
-        dns_pos=$(echo "$line" | grep -bo '\bdns\b' | head -1 | cut -d: -f1 || echo "")
-        shortcircuit_pos="$resolve_pos"
-        if [ -z "$shortcircuit_pos" ]; then shortcircuit_pos="$dns_pos"; fi
-        if [ -n "$files_pos" ] && [ -n "$shortcircuit_pos" ] && [ "$files_pos" -lt "$shortcircuit_pos" ]; then
-          exit 0   # files comes first -- nixnet's /etc/hosts entries are reachable
-        fi
-        echo "nixnet: /etc/nsswitch.conf's 'hosts:' line does not reach 'files' before" >&2
-        echo "  'resolve'/'dns' (found: $line)." >&2
-        echo "  nixnetd writes /etc/hosts correctly, but nothing will ever read it --" >&2
-        echo "  DNS answers first and NSS short-circuits on [!UNAVAIL=return]." >&2
-        echo "  Fix: put 'files' before 'resolve'/'dns' in that line, e.g.:" >&2
-        echo "    hosts: files mymachines resolve [!UNAVAIL=return] dns" >&2
-        exit 1
-      ''}";
-    };
-  })))
+        # /etc/hosts management is silently useless if the host's own NSS
+        # config never actually reaches "files" for hostname lookups. Modern
+        # systemd-resolved defaults ship `hosts: resolve [!UNAVAIL=return]
+        # files ... dns` -- the [!UNAVAIL=return] means ANY answer from
+        # resolve (a successful DNS hit, NOT just success-or-fail) short-
+        # circuits NSS before "files" is ever consulted. On a split-horizon
+        # setup where DNS already answers a peer's hostname (e.g. via a VPN
+        # mesh's own DNS), nixnetd's carefully-computed winner in /etc/hosts
+        # is written correctly and then never read -- discovered exactly this
+        # way against a real deploy (DNS returned a mesh peer's overlay
+        # address for a hostname nixnetd had already resolved to the healthy
+        # LAN address). Rather than rewrite a file nixnet doesn't own, fail
+        # loudly at activation time with the fix, instead of a confusing
+        # mount/connect timeout discovered later -- same "enforce at
+        # declaration, not detection after the fact" principle as nixnas's
+        # persist-enforce.
+        system-manager.preActivationAssertions.nixnetNsswitchOrder = {
+          enable = true;
+          script = "${pkgs.writeShellScript "nixnet-nsswitch-check" ''
+            set -euo pipefail
+            line="$(grep '^hosts:' /etc/nsswitch.conf || true)"
+            if [ -z "$line" ]; then
+              exit 0   # no hosts: line at all -- not nixnet's problem to diagnose
+            fi
+            files_pos=$(echo "$line" | grep -bo '\bfiles\b' | head -1 | cut -d: -f1 || echo "")
+            resolve_pos=$(echo "$line" | grep -bo '\bresolve\b' | head -1 | cut -d: -f1 || echo "")
+            dns_pos=$(echo "$line" | grep -bo '\bdns\b' | head -1 | cut -d: -f1 || echo "")
+            shortcircuit_pos="$resolve_pos"
+            if [ -z "$shortcircuit_pos" ]; then shortcircuit_pos="$dns_pos"; fi
+            if [ -n "$files_pos" ] && [ -n "$shortcircuit_pos" ] && [ "$files_pos" -lt "$shortcircuit_pos" ]; then
+              exit 0   # files comes first -- nixnet's /etc/hosts entries are reachable
+            fi
+            echo "nixnet: /etc/nsswitch.conf's 'hosts:' line does not reach 'files' before" >&2
+            echo "  'resolve'/'dns' (found: $line)." >&2
+            echo "  nixnetd writes /etc/hosts correctly, but nothing will ever read it --" >&2
+            echo "  DNS answers first and NSS short-circuits on [!UNAVAIL=return]." >&2
+            echo "  Fix: put 'files' before 'resolve'/'dns' in that line, e.g.:" >&2
+            echo "    hosts: files mymachines resolve [!UNAVAIL=return] dns" >&2
+            exit 1
+          ''}";
+        };
+      })
+    ))
   ];
 }

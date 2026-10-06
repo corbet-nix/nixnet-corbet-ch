@@ -4,7 +4,13 @@
 # The module deliberately routes private IPv4 and IPv6 over WireGuard instead
 # of translating either address family. A WireGuard peer is the security
 # boundary; only an explicitly declared listener opens a public UDP port.
-{ config, lib, options, pkgs, ... }:
+{
+  config,
+  lib,
+  options,
+  pkgs,
+  ...
+}:
 
 let
   cfg = config.nixnet.wireguard;
@@ -15,26 +21,41 @@ let
   serviceName = "nixnet-wireguard-${cfg.interface}";
   runtimeDir = "/run/nixnet-wireguard";
   configPath = "${runtimeDir}/${cfg.interface}.conf";
-  secretFiles = [ cfg.privateKeyFile ]
-    ++ lib.filter (path: path != null) (map (peer: peer.presharedKeyFile) (lib.attrValues cfg.peers));
+  secretFiles = [
+    cfg.privateKeyFile
+  ]
+  ++ lib.filter (path: path != null) (map (peer: peer.presharedKeyFile) (lib.attrValues cfg.peers));
 
   peerText = peer: ''
     [Peer]
     PublicKey = ${peer.publicKey}
-    ${lib.optionalString (peer.presharedKeyFile != null) "PresharedKey = $(cat ${q peer.presharedKeyFile})\n"}AllowedIPs = ${lib.concatStringsSep ", " peer.allowedIPs}
-    ${lib.optionalString (peer.endpoint != null) "Endpoint = ${peer.endpoint}\n"}${lib.optionalString (peer.persistentKeepalive != null) "PersistentKeepalive = ${toString peer.persistentKeepalive}\n"}
+    ${
+      lib.optionalString (
+        peer.presharedKeyFile != null
+      ) "PresharedKey = $(cat ${q peer.presharedKeyFile})\n"
+    }AllowedIPs = ${lib.concatStringsSep ", " peer.allowedIPs}
+    ${lib.optionalString (peer.endpoint != null) "Endpoint = ${peer.endpoint}\n"}${
+      lib.optionalString (
+        peer.persistentKeepalive != null
+      ) "PersistentKeepalive = ${toString peer.persistentKeepalive}\n"
+    }
   '';
 
   setup = pkgs.writeShellApplication {
     name = serviceName;
-    runtimeInputs = [ pkgs.coreutils pkgs.iproute2 pkgs.wireguard-tools ];
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.iproute2
+      pkgs.wireguard-tools
+    ];
     text = ''
       set -euo pipefail
       umask 077
 
       test -s ${q cfg.privateKeyFile}
-      ${lib.concatMapStringsSep "\n" (path: "test -s ${q path}")
-        (lib.filter (path: path != cfg.privateKeyFile) secretFiles)}
+      ${lib.concatMapStringsSep "\n" (path: "test -s ${q path}") (
+        lib.filter (path: path != cfg.privateKeyFile) secretFiles
+      )}
       install -d -m 0700 ${q runtimeDir}
       config=${q configPath}
 
@@ -52,7 +73,9 @@ let
       [Interface]
       PrivateKey = $(cat ${q cfg.privateKeyFile})
       Address = ${lib.concatStringsSep ", " cfg.addresses}
-      ${lib.optionalString (cfg.listenPort != null) "ListenPort = ${toString cfg.listenPort}\n"}${lib.optionalString (cfg.mtu != null) "MTU = ${toString cfg.mtu}\n"}
+      ${lib.optionalString (cfg.listenPort != null) "ListenPort = ${toString cfg.listenPort}\n"}${
+        lib.optionalString (cfg.mtu != null) "MTU = ${toString cfg.mtu}\n"
+      }
       ${lib.concatMapStringsSep "\n" peerText (lib.attrValues cfg.peers)}
       EOF
 
@@ -66,7 +89,11 @@ let
 
   teardown = pkgs.writeShellApplication {
     name = "${serviceName}-teardown";
-    runtimeInputs = [ pkgs.coreutils pkgs.iproute2 pkgs.wireguard-tools ];
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.iproute2
+      pkgs.wireguard-tools
+    ];
     text = ''
       config=${q configPath}
       if test -e "$config"; then
@@ -120,7 +147,10 @@ in
     addresses = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
-      example = [ "10.254.42.48/24" "fd42:254:42::48/64" ];
+      example = [
+        "10.254.42.48/24"
+        "fd42:254:42::48/64"
+      ];
       description = "Private IPv4 and IPv6 addresses assigned to this peer.";
     };
 
@@ -162,93 +192,109 @@ in
     '';
   };
 
-  config = lib.mkIf cfg.enable (lib.mkMerge [
-    {
-      assertions = [
-        {
-          assertion = cfg.addresses != [ ];
-          message = "nixnet.wireguard: enable requires at least one private interface address.";
-        }
-        {
-          assertion = cfg.peers != { };
-          message = "nixnet.wireguard: enable requires at least one peer.";
-        }
-        {
-          assertion = lib.all (peer: peer.allowedIPs != [ ]) (lib.attrValues cfg.peers);
-          message = "nixnet.wireguard: every peer requires at least one AllowedIPs prefix.";
-        }
-        {
-          assertion = !cfg.openFirewall || cfg.listenPort != null;
-          message = "nixnet.wireguard: openFirewall requires listenPort.";
-        }
-        {
-          assertion = !cfg.openFirewall || config.nixnet.firewall.enable;
-          message = "nixnet.wireguard: openFirewall requires nixnet.firewall.enable.";
-        }
-        {
-          assertion = !cfg.forwarding.enable || isNixos;
-          message = "nixnet.wireguard: forwarding is NixOS-only; system-manager peers are clients, not transit gateways.";
-        }
-      ];
+  config = lib.mkIf cfg.enable (
+    lib.mkMerge [
+      {
+        assertions = [
+          {
+            assertion = cfg.addresses != [ ];
+            message = "nixnet.wireguard: enable requires at least one private interface address.";
+          }
+          {
+            assertion = cfg.peers != { };
+            message = "nixnet.wireguard: enable requires at least one peer.";
+          }
+          {
+            assertion = lib.all (peer: peer.allowedIPs != [ ]) (lib.attrValues cfg.peers);
+            message = "nixnet.wireguard: every peer requires at least one AllowedIPs prefix.";
+          }
+          {
+            assertion = !cfg.openFirewall || cfg.listenPort != null;
+            message = "nixnet.wireguard: openFirewall requires listenPort.";
+          }
+          {
+            assertion = !cfg.openFirewall || config.nixnet.firewall.enable;
+            message = "nixnet.wireguard: openFirewall requires nixnet.firewall.enable.";
+          }
+          {
+            assertion = !cfg.forwarding.enable || isNixos;
+            message = "nixnet.wireguard: forwarding is NixOS-only; system-manager peers are clients, not transit gateways.";
+          }
+        ];
 
-      nixnet.interfaces.${cfg.interface}.addressing = {
-        v4 = "unmanaged";
-        v6 = "unmanaged";
-      };
-
-      environment.systemPackages = [ pkgs.wireguard-tools ];
-
-      systemd.services.${serviceName} = {
-        description = "nixnet: WireGuard private transit ${cfg.interface}";
-        wantedBy = [ "multi-user.target" ];
-        # A failed secret producer must not cancel this start permanently.
-        # The setup script validates every secret itself and retries, so a
-        # late producer recovers without an operator re-starting the unit.
-        wants = [ "network-online.target" ] ++ cfg.secretUnits;
-        after = [ "network-online.target" ] ++ cfg.secretUnits;
-        unitConfig = {
-          RequiresMountsFor = secretFiles;
-          StartLimitIntervalSec = 300;
-          StartLimitBurst = 5;
+        nixnet.interfaces.${cfg.interface}.addressing = {
+          v4 = "unmanaged";
+          v6 = "unmanaged";
         };
-        path = [ pkgs.coreutils pkgs.iproute2 pkgs.wireguard-tools ];
-        serviceConfig = {
-          Type = "oneshot";
-          RemainAfterExit = true;
-          RuntimeDirectory = "nixnet-wireguard";
-          RuntimeDirectoryMode = "0700";
-          UMask = "0077";
-          CapabilityBoundingSet = [ "CAP_NET_ADMIN" "CAP_NET_RAW" ];
-          AmbientCapabilities = [ "CAP_NET_ADMIN" "CAP_NET_RAW" ];
-          ExecStart = "${setup}/bin/${serviceName}";
-          ExecStop = "${teardown}/bin/${serviceName}-teardown";
-          Restart = "on-failure";
-          RestartSec = "30s";
-          TimeoutStartSec = "2min";
+
+        environment.systemPackages = [ pkgs.wireguard-tools ];
+
+        systemd.services.${serviceName} = {
+          description = "nixnet: WireGuard private transit ${cfg.interface}";
+          wantedBy = [ "multi-user.target" ];
+          # A failed secret producer must not cancel this start permanently.
+          # The setup script validates every secret itself and retries, so a
+          # late producer recovers without an operator re-starting the unit.
+          wants = [ "network-online.target" ] ++ cfg.secretUnits;
+          after = [ "network-online.target" ] ++ cfg.secretUnits;
+          unitConfig = {
+            RequiresMountsFor = secretFiles;
+            StartLimitIntervalSec = 300;
+            StartLimitBurst = 5;
+          };
+          path = [
+            pkgs.coreutils
+            pkgs.iproute2
+            pkgs.wireguard-tools
+          ];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+            RuntimeDirectory = "nixnet-wireguard";
+            RuntimeDirectoryMode = "0700";
+            UMask = "0077";
+            CapabilityBoundingSet = [
+              "CAP_NET_ADMIN"
+              "CAP_NET_RAW"
+            ];
+            AmbientCapabilities = [
+              "CAP_NET_ADMIN"
+              "CAP_NET_RAW"
+            ];
+            ExecStart = "${setup}/bin/${serviceName}";
+            ExecStop = "${teardown}/bin/${serviceName}-teardown";
+            Restart = "on-failure";
+            RestartSec = "30s";
+            TimeoutStartSec = "2min";
+          };
         };
-      };
-    }
+      }
 
-    (lib.mkIf cfg.openFirewall {
-      nixnet.firewall.allow = [ {
-        protocol = "udp";
-        ports = [ cfg.listenPort ];
-        comment = "nixnet WireGuard private transit endpoint";
-      } ];
-    })
+      (lib.mkIf cfg.openFirewall {
+        nixnet.firewall.allow = [
+          {
+            protocol = "udp";
+            ports = [ cfg.listenPort ];
+            comment = "nixnet WireGuard private transit endpoint";
+          }
+        ];
+      })
 
-    (lib.mkIf cfg.forwarding.enable {
-      boot.kernel.sysctl = {
-        "net.ipv4.ip_forward" = 1;
-        "net.ipv6.conf.all.forwarding" = 1;
-      };
-      nixnet.firewall.forward = {
-        enable = true;
-        trustedInterfacePairs = [ {
-          ingress = cfg.interface;
-          egress = cfg.interface;
-        } ];
-      };
-    })
-  ]);
+      (lib.mkIf cfg.forwarding.enable {
+        boot.kernel.sysctl = {
+          "net.ipv4.ip_forward" = 1;
+          "net.ipv6.conf.all.forwarding" = 1;
+        };
+        nixnet.firewall.forward = {
+          enable = true;
+          trustedInterfacePairs = [
+            {
+              ingress = cfg.interface;
+              egress = cfg.interface;
+            }
+          ];
+        };
+      })
+    ]
+  );
 }

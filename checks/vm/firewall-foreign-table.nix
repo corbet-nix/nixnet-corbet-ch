@@ -21,14 +21,31 @@
 {
   name = "firewall-foreign-table";
   behaviours = [ "FW-2" ];
-  requiresModules = [ "firewall.nix" "overlay.nix" ];
+  requiresModules = [
+    "firewall.nix"
+    "overlay.nix"
+  ];
   requiresOptions = [
-    [ "nixnet" "firewall" "enable" ]
-    [ "nixnet" "firewall" "table" ]
-    [ "nixnet" "interfaces" "addressing" "v4" ]
+    [
+      "nixnet"
+      "firewall"
+      "enable"
+    ]
+    [
+      "nixnet"
+      "firewall"
+      "table"
+    ]
+    [
+      "nixnet"
+      "interfaces"
+      "addressing"
+      "v4"
+    ]
   ];
 
-  test = { modules, baseline }:
+  test =
+    { modules, baseline }:
     let
       # Same boundary as the production failure: after the systemd initrd has
       # loaded its declared modules, forbid every later module load.  This node
@@ -39,7 +56,10 @@
         systemd.services.nixnet-test-lock-module-loading = {
           description = "nixnet test: forbid module loading after the initrd";
           wantedBy = [ "sysinit.target" ];
-          before = [ "sysinit.target" "nixnet-overlay-firewall.service" ];
+          before = [
+            "sysinit.target"
+            "nixnet-overlay-firewall.service"
+          ];
           after = [ "systemd-modules-load.service" ];
           unitConfig.DefaultDependencies = false;
           serviceConfig.Type = "oneshot";
@@ -54,10 +74,18 @@
 
       nodes = {
         machine = { lib, ... }: {
-          imports = [ modules.core modules.firewall modules.overlay baseline ];
+          imports = [
+            modules.core
+            modules.firewall
+            modules.overlay
+            baseline
+          ];
           virtualisation.vlans = [ 1 ];
 
-          nixnet.interfaces.eth1.addressing = { v4 = "static"; v6 = "none"; };
+          nixnet.interfaces.eth1.addressing = {
+            v4 = "static";
+            v6 = "none";
+          };
           nixnet.firewall = {
             enable = true;
             management.interfaces = [ "eth1" ];
@@ -112,7 +140,11 @@
         };
 
         overlaylocked = { lib, ... }: {
-          imports = [ modules.overlay baseline lockModuleLoading ];
+          imports = [
+            modules.overlay
+            baseline
+            lockModuleLoading
+          ];
           virtualisation.vlans = [ 1 ];
           nixnet.overlay = {
             enable = true;

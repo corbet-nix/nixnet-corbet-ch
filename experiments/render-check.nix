@@ -22,7 +22,10 @@
 # evaluate with an error naming impurity rather than a firewall rule. `nixpkgs/lib` needs no
 # package set at all, and `system` is a parameter with an impure default that only the standalone
 # command line above ever forces.
-{ nixpkgs ? <nixpkgs>, system ? builtins.currentSystem }:
+{
+  nixpkgs ? <nixpkgs>,
+  system ? builtins.currentSystem,
+}:
 let
   lib = import (nixpkgs + "/lib");
   rs = import ../lib/ruleset.nix { inherit lib; };
@@ -31,7 +34,10 @@ let
   # uses).
   baseline = {
     boot.loader.grub.enable = false;
-    fileSystems."/" = { device = "none"; fsType = "tmpfs"; };
+    fileSystems."/" = {
+      device = "none";
+      fsType = "tmpfs";
+    };
     system.stateVersion = "25.05";
     # Not tidiness, and asserted by the module: nixpkgs' firewall is a second default-drop input
     # chain at the same hook, and it emits its own DHCP and ICMP accepts — which would make the
@@ -39,23 +45,32 @@ let
     networking.firewall.enable = false;
   };
 
-  eval = extra: (import (nixpkgs + "/nixos/lib/eval-config.nix") {
-    inherit system;
-    modules = [ ../modules/core.nix baseline extra ];
-  }).config;
+  eval =
+    extra:
+    (import (nixpkgs + "/nixos/lib/eval-config.nix") {
+      inherit system;
+      modules = [
+        ../modules/core.nix
+        baseline
+        extra
+      ];
+    }).config;
 
   # Evaluating `assertions` is not enough — they are inert data until something checks them. This
   # mirrors what the module system does at build time, so a missing or renamed assertion actually
   # fails this check. Narrowed to nixnet's own: an unrelated nixpkgs assertion firing on the
   # baseline would otherwise be indistinguishable from the one under test.
-  failed = cfg:
-    map (a: a.message)
-      (lib.filter (a: !a.assertion && lib.hasInfix "nixnet" a.message) cfg.assertions);
+  failed =
+    cfg:
+    map (a: a.message) (lib.filter (a: !a.assertion && lib.hasInfix "nixnet" a.message) cfg.assertions);
 
   # A refusal check that counts is a refusal check that can pass on the WRONG refusal. Each negative
   # case below therefore names the assertion it expects, by a phrase only that message carries.
-  firesWith = cfg: infix:
-    let msgs = failed cfg; in
+  firesWith =
+    cfg: infix:
+    let
+      msgs = failed cfg;
+    in
     lib.length msgs == 1 && lib.hasInfix infix (lib.head msgs);
 
   # Same idea, for a config that legitimately trips MORE than one assertion. Unsetting the band
@@ -66,23 +81,46 @@ let
 
   # The management interface, declared as a fact on every host below: the overlay tunnel, static v4,
   # no v6. `unmanaged` would do as well — what matters is that SOMETHING was said.
-  mgmtIface = { addressing = { v4 = "static"; v6 = "none"; }; };
+  mgmtIface = {
+    addressing = {
+      v4 = "static";
+      v6 = "none";
+    };
+  };
 
   firewallBase = {
     enable = true;
     management.interfaces = [ "wt0" ];
     allow = [
-      { protocol = "tcp"; ports = [ 22 ]; sourcesV4 = [ "198.51.100.0/24" ]; comment = "ssh from LAN"; }
-      { protocol = "udp"; ports = [ 51820 ]; sourcesV4 = [ "198.51.100.0/24" ]; comment = "wireguard"; }
+      {
+        protocol = "tcp";
+        ports = [ 22 ];
+        sourcesV4 = [ "198.51.100.0/24" ];
+        comment = "ssh from LAN";
+      }
+      {
+        protocol = "udp";
+        ports = [ 51820 ];
+        sourcesV4 = [ "198.51.100.0/24" ];
+        comment = "wireguard";
+      }
     ];
-    silentDrops = [{ match = "udp dport 5355"; comment = "LLMNR"; }];
+    silentDrops = [
+      {
+        match = "udp dport 5355";
+        comment = "LLMNR";
+      }
+    ];
   };
 
   # ── DIRECTION 1: the host DECLARES DHCP addressing ────────────────────────────────────────────
   dhcpHost = eval {
     nixnet.interfaces = {
       wt0 = mgmtIface;
-      eth0.addressing = { v4 = "dhcp"; v6 = "dhcp"; };
+      eth0.addressing = {
+        v4 = "dhcp";
+        v6 = "dhcp";
+      };
     };
     nixnet.firewall = firewallBase;
   };
@@ -92,7 +130,10 @@ let
   staticHost = eval {
     nixnet.interfaces = {
       wt0 = mgmtIface;
-      eth0.addressing = { v4 = "static"; v6 = "none"; };
+      eth0.addressing = {
+        v4 = "static";
+        v6 = "none";
+      };
     };
     nixnet.firewall = firewallBase;
   };
@@ -105,7 +146,10 @@ let
   slaacHost = eval {
     nixnet.interfaces = {
       wt0 = mgmtIface;
-      eth0.addressing = { v4 = "static"; v6 = "slaac"; };
+      eth0.addressing = {
+        v4 = "static";
+        v6 = "slaac";
+      };
     };
     nixnet.firewall = firewallBase;
   };
@@ -115,9 +159,11 @@ let
   # header EXPLAINS that it never flushes and WHY the DHCP accepts exist, and a naive substring test
   # matched that prose — reporting a catastrophic operation that was not there, and a rule that was
   # only mentioned. Tests over generated code must read the code, not the commentary.
-  codeOf = rules: lib.concatStringsSep "\n"
-    (lib.filter (l: !(lib.hasPrefix "#" (lib.strings.trim l)))
-      (lib.splitString "\n" rules));
+  codeOf =
+    rules:
+    lib.concatStringsSep "\n" (
+      lib.filter (l: !(lib.hasPrefix "#" (lib.strings.trim l))) (lib.splitString "\n" rules)
+    );
 
   dhcpCode = codeOf dhcpRules;
   staticCode = codeOf staticRules;
@@ -133,7 +179,10 @@ let
   conflicting = eval {
     networking.firewall.enable = lib.mkForce true;
     nixnet.interfaces.wt0 = mgmtIface;
-    nixnet.firewall = { enable = true; management.interfaces = [ "wt0" ]; };
+    nixnet.firewall = {
+      enable = true;
+      management.interfaces = [ "wt0" ];
+    };
   };
 
   # ── The refusals ──────────────────────────────────────────────────────────────────────────────
@@ -144,12 +193,18 @@ let
 
   typo = eval {
     nixnet.interfaces.wt0 = mgmtIface;
-    nixnet.firewall = { enable = true; management.interfaces = [ "wt1" ]; };
+    nixnet.firewall = {
+      enable = true;
+      management.interfaces = [ "wt1" ];
+    };
   };
 
   unstatedAddressing = eval {
     nixnet.interfaces.wt0 = { }; # declared, but nobody said how it is addressed
-    nixnet.firewall = { enable = true; management.interfaces = [ "wt0" ]; };
+    nixnet.firewall = {
+      enable = true;
+      management.interfaces = [ "wt0" ];
+    };
   };
 
   noPortsAtAll = eval {
@@ -157,7 +212,7 @@ let
     nixnet.firewall = {
       enable = true;
       management.interfaces = [ "wt0" ];
-      allow = [{ comment = "forgot the ports"; }];
+      allow = [ { comment = "forgot the ports"; } ];
     };
   };
 
@@ -166,10 +221,16 @@ let
   # for anything over it. Both directions matter — a module that adds the rate-limit line but leaves
   # the old unconditional accept in place has shipped no protection at all.
   rateLimited = eval {
-    nixnet.interfaces.enp1s0.addressing = { v4 = "dhcp"; v6 = "none"; };
+    nixnet.interfaces.enp1s0.addressing = {
+      v4 = "dhcp";
+      v6 = "none";
+    };
     nixnet.firewall = {
       enable = true;
-      management = { interfaces = [ "enp1s0" ]; rateLimitNew = "6/minute"; };
+      management = {
+        interfaces = [ "enp1s0" ];
+        rateLimitNew = "6/minute";
+      };
     };
   };
   rateLimitedRules = rateLimited.nixnet.firewall.ruleset;
@@ -181,8 +242,27 @@ let
       enable = true;
       management.interfaces = [ "wt0" ];
       allow = [
-        { protocol = "udp"; portRanges = [{ from = 49160; to = 49360; }]; comment = "turn relay"; }
-        { protocol = "tcp"; ports = [ 80 ]; portRanges = [{ from = 8000; to = 8010; }]; comment = "mixed"; }
+        {
+          protocol = "udp";
+          portRanges = [
+            {
+              from = 49160;
+              to = 49360;
+            }
+          ];
+          comment = "turn relay";
+        }
+        {
+          protocol = "tcp";
+          ports = [ 80 ];
+          portRanges = [
+            {
+              from = 8000;
+              to = 8010;
+            }
+          ];
+          comment = "mixed";
+        }
       ];
     };
   };
@@ -191,45 +271,58 @@ let
   # ── The routing peer: two nixnet tables on one host ───────────────────────────────────────────
   # Everything the confinement derivation needs is already declared for other reasons: the octet
   # band that decides group membership, and which band is the least-trust one.
-  routingPeer = extra: eval {
-    imports = [
-      ../modules/overlay.nix
-      ../modules/netbird-group-reconcile.nix
-      extra
-      {
-        nixnet.interfaces = {
-          wt0 = mgmtIface;
-          eth0.addressing = { v4 = "dhcp"; v6 = "none"; };
-        };
+  routingPeer =
+    extra:
+    eval {
+      imports = [
+        ../modules/overlay.nix
+        ../modules/netbird-group-reconcile.nix
+        extra
+        {
+          nixnet.interfaces = {
+            wt0 = mgmtIface;
+            eth0.addressing = {
+              v4 = "dhcp";
+              v6 = "none";
+            };
+          };
 
-        nixnet.overlay = {
-          enable = true;
-          managementUrl = "https://overlay.example.org";
-          hostname = "host-a";
-          setupKeyFile = "/run/secrets/nixnet-setup-key";
-          advertiseRoutes = [ "192.0.2.0/24" ]; # TEST-NET-1 placeholder LAN
-        };
+          nixnet.overlay = {
+            enable = true;
+            managementUrl = "https://overlay.example.org";
+            hostname = "host-a";
+            setupKeyFile = "/run/secrets/nixnet-setup-key";
+            advertiseRoutes = [ "192.0.2.0/24" ]; # TEST-NET-1 placeholder LAN
+          };
 
-        nixnet.netbirdGroupReconcile = {
-          enable = true;
-          apiUrl = "https://overlay.example.org/api";
-          catchAllGroup = "internal";
-          bands = [
-            { min = 0; max = 15; name = "external"; }
-            { min = 80; max = 95; name = "management"; }
-          ];
-          excludeFromCatchAll.forBand = "external";
-        };
+          nixnet.netbirdGroupReconcile = {
+            enable = true;
+            apiUrl = "https://overlay.example.org/api";
+            catchAllGroup = "internal";
+            bands = [
+              {
+                min = 0;
+                max = 15;
+                name = "external";
+              }
+              {
+                min = 80;
+                max = 95;
+                name = "management";
+              }
+            ];
+            excludeFromCatchAll.forBand = "external";
+          };
 
-        nixnet.firewall = {
-          enable = true;
-          management.interfaces = [ "wt0" ];
-          forward.enable = true;
-          overlayConfinement.network = "198.51.100.0/24"; # TEST-NET-2 placeholder overlay space
-        };
-      }
-    ];
-  };
+          nixnet.firewall = {
+            enable = true;
+            management.interfaces = [ "wt0" ];
+            forward.enable = true;
+            overlayConfinement.network = "198.51.100.0/24"; # TEST-NET-2 placeholder overlay space
+          };
+        }
+      ];
+    };
 
   peer = routingPeer { };
   peerRules = peer.nixnet.firewall.ruleset;
@@ -294,8 +387,8 @@ let
   # look at what lands on the host beside it.
   tl = import ../lib/tooling.nix { inherit lib; };
 
-  hasNft = cfg: lib.any (p: lib.hasPrefix "nftables" (p.pname or p.name or ""))
-    cfg.environment.systemPackages;
+  hasNft =
+    cfg: lib.any (p: lib.hasPrefix "nftables" (p.pname or p.name or "")) cfg.environment.systemPackages;
 
   # Narrowed to nixnet's own warnings, same reason `failed` is: an unrelated nixpkgs warning on the
   # baseline would otherwise read as this module having complained.
@@ -305,9 +398,14 @@ let
   noTooling = eval {
     nixnet.interfaces = {
       wt0 = mgmtIface;
-      eth0.addressing = { v4 = "dhcp"; v6 = "dhcp"; };
+      eth0.addressing = {
+        v4 = "dhcp";
+        v6 = "dhcp";
+      };
     };
-    nixnet.firewall = firewallBase // { tooling = [ ]; };
+    nixnet.firewall = firewallBase // {
+      tooling = [ ];
+    };
   };
 
   # The OVERLAY module on its own, with the firewall not enabled at all: it writes a table of its
@@ -337,8 +435,16 @@ let
   # nix-darwin CONFIG cannot be evaluated from here at all, so the darwin answer is proved where it
   # is actually decided — in the resolution — rather than left as an untested branch. `pkgs` is a
   # stand-in attrset: the point is which name is looked up, not what it builds.
-  fakePkgs = { nftables = "the-nftables-package"; };
-  resolveOn = options: tl.resolve { pkgs = fakePkgs; inherit options; names = [ "nft" ]; };
+  fakePkgs = {
+    nftables = "the-nftables-package";
+  };
+  resolveOn =
+    options:
+    tl.resolve {
+      pkgs = fakePkgs;
+      inherit options;
+      names = [ "nft" ];
+    };
 
   onNixos = resolveOn { system.stateVersion = { }; };
   onSystemManager = resolveOn { system-manager.allowAnyDistro = { }; };
@@ -362,7 +468,8 @@ rec {
   slaacKeepsIcmpV6 = lib.hasInfix "meta l4proto ipv6-icmp accept" slaacCode;
 
   # Scoped to the interface that declares DHCP, never to the one that does not.
-  dhcpScopedToDeclaringInterface = !(lib.hasInfix ''iifname "wt0" meta nfproto ipv4 udp sport 67'' dhcpCode);
+  dhcpScopedToDeclaringInterface =
+    !(lib.hasInfix ''iifname "wt0" meta nfproto ipv4 udp sport 67'' dhcpCode);
 
   # THE NEGATIVE HALF, and the reason these are two rules rather than nixpkgs' port-pair set:
   # accepting dport 67 would make every DHCP-addressed host reachable as a DHCP SERVER.
@@ -383,7 +490,12 @@ rec {
 
   # The generator, directly: an unaligned band renders as several exact CIDRs rather than being
   # rounded out to a prefix that swallows addresses nobody put in that band.
-  cidrExactUnaligned = rs.octetRangeToCidrs "198.51.100" 3 9 == [ "198.51.100.3/32" "198.51.100.4/30" "198.51.100.8/31" ];
+  cidrExactUnaligned =
+    rs.octetRangeToCidrs "198.51.100" 3 9 == [
+      "198.51.100.3/32"
+      "198.51.100.4/30"
+      "198.51.100.8/31"
+    ];
   cidrWholeTwentyFour = rs.octetRangeToCidrs "198.51.100" 0 255 == [ "198.51.100.0/24" ];
   cidrSingleAddress = rs.octetRangeToCidrs "198.51.100" 7 7 == [ "198.51.100.7/32" ];
 
@@ -407,12 +519,9 @@ rec {
   confinementDerivedWhenDisabled =
     peerConfinementDisabled.nixnet.overlay.confineExternalRanges == [ "198.51.100.0/28" ]
     && (lib.length (failed peerConfinementDisabled)) == 0;
-  confinementJumpRenderedWhenDisabled =
-    lib.hasInfix "ext-confine-v4" peerConfinementDisabled.nixnet.overlay.ruleset;
-  confinementNoBandFiresWhenDisabled =
-    firesAmong peerConfinementDisabledNoBand "a fence that evaluates clean and does not exist";
-  confinementUndeclaredBandFiresWhenDisabled =
-    firesWith peerConfinementDisabledUndeclaredBand "is not among the declared";
+  confinementJumpRenderedWhenDisabled = lib.hasInfix "ext-confine-v4" peerConfinementDisabled.nixnet.overlay.ruleset;
+  confinementNoBandFiresWhenDisabled = firesAmong peerConfinementDisabledNoBand "a fence that evaluates clean and does not exist";
+  confinementUndeclaredBandFiresWhenDisabled = firesWith peerConfinementDisabledUndeclaredBand "is not among the declared";
 
   # ── Ported guards ────────────────────────────────────────────────────────────────────────────
   # Management first, and not overridable by the host's own rules — ordering is the whole point.
@@ -445,8 +554,9 @@ rec {
   # loaded in the kernel.
   disabledHostStillTearsDown =
     (disabledHost.systemd.services ? nixnet-firewall)
-    && disabledHost.systemd.services.nixnet-firewall.serviceConfig.ExecStart
-    != dhcpHost.systemd.services.nixnet-firewall.serviceConfig.ExecStart;
+    &&
+      disabledHost.systemd.services.nixnet-firewall.serviceConfig.ExecStart
+      != dhcpHost.systemd.services.nixnet-firewall.serviceConfig.ExecStart;
   # Two default-drop input chains at one hook intersect rather than combine.
   nixpkgsFirewallConflictFires = firesWith conflicting "intersect rather than combine";
 
@@ -463,30 +573,30 @@ rec {
   bareRange = lib.hasInfix "udp dport 49160-49360 accept" rangedRules;
   mixedSet = lib.hasInfix "tcp dport { 80, 8000-8010 } accept" rangedRules;
 
-  noUnconditionalAccept = !(lib.hasInfix ''iifname "enp1s0" tcp dport 22 accept  #'' rateLimitedRules);
+  noUnconditionalAccept =
+    !(lib.hasInfix ''iifname "enp1s0" tcp dport 22 accept  #'' rateLimitedRules);
 
   # PER SOURCE, not one shared bucket — the difference between rate-limiting an attacker and
   # handing an attacker the ability to rate-limit you. A bare `limit rate` is one bucket for the
   # whole rule: anyone who can reach the port can empty it, and the drop rule that follows then
   # applies to the operator. So the accept must key the limit on the source address, and both
   # families must be covered, since an `inet` table cannot express one address type for both.
-  hasRateLimitAcceptV4 =
-    lib.hasInfix ''meta nfproto ipv4 tcp dport 22 ct state new add @nixnet-management-ratelimit-v4 { ip saddr limit rate 6/minute } accept'' rateLimitedRules;
-  hasRateLimitAcceptV6 =
-    lib.hasInfix ''meta nfproto ipv6 tcp dport 22 ct state new add @nixnet-management-ratelimit-v6 { ip6 saddr limit rate 6/minute } accept'' rateLimitedRules;
+  hasRateLimitAcceptV4 = lib.hasInfix "meta nfproto ipv4 tcp dport 22 ct state new add @nixnet-management-ratelimit-v4 { ip saddr limit rate 6/minute } accept" rateLimitedRules;
+  hasRateLimitAcceptV6 = lib.hasInfix "meta nfproto ipv6 tcp dport 22 ct state new add @nixnet-management-ratelimit-v6 { ip6 saddr limit rate 6/minute } accept" rateLimitedRules;
   hasRateLimitSets =
     lib.hasInfix "set nixnet-management-ratelimit-v4 {" rateLimitedRules
     && lib.hasInfix "set nixnet-management-ratelimit-v6 {" rateLimitedRules
     && lib.hasInfix "flags dynamic,timeout" rateLimitedRules;
   # The shared-bucket form must be GONE, not merely joined by a better one.
-  noSharedBucket = !(lib.hasInfix ''ct state new limit rate 6/minute accept'' rateLimitedRules);
+  noSharedBucket = !(lib.hasInfix "ct state new limit rate 6/minute accept" rateLimitedRules);
   # No sets rendered on a host that did not ask for a rate limit.
   noRateLimitSetsByDefault = !(lib.hasInfix "nixnet-management-ratelimit" dhcpRules);
-  hasRateLimitDrop = lib.hasInfix ''ct state new drop  # nixnet: management, this source is over its rate'' rateLimitedRules;
+  hasRateLimitDrop = lib.hasInfix "ct state new drop  # nixnet: management, this source is over its rate" rateLimitedRules;
 
   # The dead-man switch is armed by the snapshot path, never by a target that fires on every boot —
   # which is what made the revert fire on every headless boot and delete the firewall outright.
-  revertTimerNotWantedByTarget = (dhcpHost.systemd.timers.nixnet-firewall-revert.wantedBy or [ ]) == [ ];
+  revertTimerNotWantedByTarget =
+    (dhcpHost.systemd.timers.nixnet-firewall-revert.wantedBy or [ ]) == [ ];
   # The filter is in force before anything brings an interface up.
   applyBeforeNetworkPre = lib.elem "network-pre.target" dhcpHost.systemd.services.nixnet-firewall.before;
 
@@ -521,49 +631,96 @@ rec {
   # The per-backend resolution, at the point it is actually decided. Both Linux backends resolve to
   # a package -- system-manager included, which is the half that could otherwise silently install
   # nothing on the exact hosts that cannot fall back on a NixOS profile.
-  nixosResolvesToPackage = onNixos.backend == "nixos"
-    && onNixos.packages == [ "the-nftables-package" ] && onNixos.unavailable == [ ];
-  systemManagerResolvesToPackage = onSystemManager.backend == "system-manager"
-    && onSystemManager.packages == [ "the-nftables-package" ] && onSystemManager.unavailable == [ ];
+  nixosResolvesToPackage =
+    onNixos.backend == "nixos"
+    && onNixos.packages == [ "the-nftables-package" ]
+    && onNixos.unavailable == [ ];
+  systemManagerResolvesToPackage =
+    onSystemManager.backend == "system-manager"
+    && onSystemManager.packages == [ "the-nftables-package" ]
+    && onSystemManager.unavailable == [ ];
 
   # nix-darwin: macOS has pf, not nftables. The requirement is not that nothing is installed --
   # that is what a forgotten branch does too -- it is that the selection comes back NAMED as
   # unsatisfiable, which is what makes the modules' `warnings` fire instead of staying quiet.
-  darwinResolvesToNothingAndSaysSo = onDarwin.backend == "nix-darwin"
-    && onDarwin.packages == [ ] && onDarwin.unavailable == [ "nft" ];
+  darwinResolvesToNothingAndSaysSo =
+    onDarwin.backend == "nix-darwin" && onDarwin.packages == [ ] && onDarwin.unavailable == [ "nft" ];
   darwinDeclaredNullNotMissing = tl.tools.nft ? nix-darwin && tl.tools.nft.nix-darwin == null;
-  unavailableWarningNamesOption =
-    lib.hasInfix "nixnet.firewall.tooling"
-      (tl.unavailableWarning {
-        option = "nixnet.firewall.tooling";
-        inherit (onDarwin) backend unavailable;
-      });
+  unavailableWarningNamesOption = lib.hasInfix "nixnet.firewall.tooling" (
+    tl.unavailableWarning {
+      option = "nixnet.firewall.tooling";
+      inherit (onDarwin) backend unavailable;
+    }
+  );
 
-  ok = dhcpV4Accept && dhcpV6Accept
-    && staticHostHasNoDhcpV4 && staticHostHasNoDhcpV6
-    && slaacHasNoDhcpV6 && slaacKeepsIcmpV6
-    && dhcpScopedToDeclaringInterface && noDhcpServerAccept && dhcpBeforeHostRules
-    && confinementDerived && confinementReachesOverlay && confinementInOverlayRuleset
-    && cidrExactUnaligned && cidrWholeTwentyFour && cidrSingleAddress
-    && forwardAcceptsOverlayIn && forwardAcceptsOverlayOut && noForwardByDefault
-    && peerAgrees && disagreementFires && tableCollisionFires && tableCollisionFiresWhenDisabled
-    && confinementDerivedWhenDisabled && confinementJumpRenderedWhenDisabled
-    && confinementNoBandFiresWhenDisabled && confinementUndeclaredBandFiresWhenDisabled
-    && mgmtPresent && mgmtBeforeHostRules
-    && neverFlushesInText && scopedDelete && doesNotDelegateToNftablesModule
-    && applyUnitExists && applyUnitHasNoExecStop && applyKeyedToRuleset
-    && disabledHostStillTearsDown && nixpkgsFirewallConflictFires
-    && policyDrop && conntrackFirst && loopbackByName && v4Matcher && silentDrop
-    && bareRange && mixedSet
-    && noUnconditionalAccept && hasRateLimitAcceptV4 && hasRateLimitAcceptV6
-    && hasRateLimitSets && noSharedBucket && noRateLimitSetsByDefault && hasRateLimitDrop
-    && revertTimerNotWantedByTarget && applyBeforeNetworkPre
-    && lockoutFires && typoFires && unstatedAddressingFires && noPortsFires
-    && goodConfigPasses && staticConfigPasses
-    && firewallInstallsNft && overlayInstallsNft
-    && noToolingInstallsNothing && overlayNoToolingInstallsNothing
-    && disabledFirewallInstallsNothing && toolingSilentWhenSatisfied
-    && nixosResolvesToPackage && systemManagerResolvesToPackage
-    && darwinResolvesToNothingAndSaysSo && darwinDeclaredNullNotMissing
+  ok =
+    dhcpV4Accept
+    && dhcpV6Accept
+    && staticHostHasNoDhcpV4
+    && staticHostHasNoDhcpV6
+    && slaacHasNoDhcpV6
+    && slaacKeepsIcmpV6
+    && dhcpScopedToDeclaringInterface
+    && noDhcpServerAccept
+    && dhcpBeforeHostRules
+    && confinementDerived
+    && confinementReachesOverlay
+    && confinementInOverlayRuleset
+    && cidrExactUnaligned
+    && cidrWholeTwentyFour
+    && cidrSingleAddress
+    && forwardAcceptsOverlayIn
+    && forwardAcceptsOverlayOut
+    && noForwardByDefault
+    && peerAgrees
+    && disagreementFires
+    && tableCollisionFires
+    && tableCollisionFiresWhenDisabled
+    && confinementDerivedWhenDisabled
+    && confinementJumpRenderedWhenDisabled
+    && confinementNoBandFiresWhenDisabled
+    && confinementUndeclaredBandFiresWhenDisabled
+    && mgmtPresent
+    && mgmtBeforeHostRules
+    && neverFlushesInText
+    && scopedDelete
+    && doesNotDelegateToNftablesModule
+    && applyUnitExists
+    && applyUnitHasNoExecStop
+    && applyKeyedToRuleset
+    && disabledHostStillTearsDown
+    && nixpkgsFirewallConflictFires
+    && policyDrop
+    && conntrackFirst
+    && loopbackByName
+    && v4Matcher
+    && silentDrop
+    && bareRange
+    && mixedSet
+    && noUnconditionalAccept
+    && hasRateLimitAcceptV4
+    && hasRateLimitAcceptV6
+    && hasRateLimitSets
+    && noSharedBucket
+    && noRateLimitSetsByDefault
+    && hasRateLimitDrop
+    && revertTimerNotWantedByTarget
+    && applyBeforeNetworkPre
+    && lockoutFires
+    && typoFires
+    && unstatedAddressingFires
+    && noPortsFires
+    && goodConfigPasses
+    && staticConfigPasses
+    && firewallInstallsNft
+    && overlayInstallsNft
+    && noToolingInstallsNothing
+    && overlayNoToolingInstallsNothing
+    && disabledFirewallInstallsNothing
+    && toolingSilentWhenSatisfied
+    && nixosResolvesToPackage
+    && systemManagerResolvesToPackage
+    && darwinResolvesToNothingAndSaysSo
+    && darwinDeclaredNullNotMissing
     && unavailableWarningNamesOption;
 }

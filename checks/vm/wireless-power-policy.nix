@@ -31,20 +31,49 @@
   behaviours = [ "RADIO-3" ];
   requiresModules = [ "wireless.nix" ];
   requiresOptions = [
-    [ "nixnet" "wireless" "enable" ]
-    [ "nixnet" "wireless" "powerPolicy" "onBattery" ]
-    [ "nixnet" "wireless" "powerPolicy" "onAc" ]
-    [ "nixnet" "interfaces" "addressing" "v4" ]
+    [
+      "nixnet"
+      "wireless"
+      "enable"
+    ]
+    [
+      "nixnet"
+      "wireless"
+      "powerPolicy"
+      "onBattery"
+    ]
+    [
+      "nixnet"
+      "wireless"
+      "powerPolicy"
+      "onAc"
+    ]
+    [
+      "nixnet"
+      "interfaces"
+      "addressing"
+      "v4"
+    ]
   ];
 
   test = { modules, baseline }: {
     name = "nixnet-wireless-power-policy";
 
     nodes.machine = { lib, ... }: {
-      imports = [ modules.core modules.wireless baseline ];
+      imports = [
+        modules.core
+        modules.wireless
+        baseline
+      ];
 
-      virtualisation.vlans = [ 1 2 ];
-      networking.interfaces = lib.mkForce { eth1 = { }; eth2 = { }; };
+      virtualisation.vlans = [
+        1
+        2
+      ];
+      networking.interfaces = lib.mkForce {
+        eth1 = { };
+        eth2 = { };
+      };
 
       networking.networkmanager = {
         enable = true;
@@ -56,28 +85,58 @@
         # ranks and powers from.
         ensureProfiles.profiles = {
           uplink-a = {
-            connection = { id = "uplink-a"; type = "ethernet"; interface-name = "eth1"; autoconnect = true; };
-            ipv4 = { method = "manual"; address1 = "10.99.1.2/24"; };
+            connection = {
+              id = "uplink-a";
+              type = "ethernet";
+              interface-name = "eth1";
+              autoconnect = true;
+            };
+            ipv4 = {
+              method = "manual";
+              address1 = "10.99.1.2/24";
+            };
             ipv6.method = "ignore";
           };
           uplink-b = {
-            connection = { id = "uplink-b"; type = "ethernet"; interface-name = "eth2"; autoconnect = true; };
-            ipv4 = { method = "manual"; address1 = "10.99.2.2/24"; };
+            connection = {
+              id = "uplink-b";
+              type = "ethernet";
+              interface-name = "eth2";
+              autoconnect = true;
+            };
+            ipv4 = {
+              method = "manual";
+              address1 = "10.99.2.2/24";
+            };
             ipv6.method = "ignore";
           };
         };
       };
 
       nixnet.interfaces = {
-        eth1.addressing = { v4 = "none"; v6 = "none"; };
-        eth2.addressing = { v4 = "none"; v6 = "none"; };
+        eth1.addressing = {
+          v4 = "none";
+          v6 = "none";
+        };
+        eth2.addressing = {
+          v4 = "none";
+          v6 = "none";
+        };
       };
 
       nixnet.wireless = {
         enable = true;
         radios = {
-          wifi0 = { interface = "eth1"; kind = "wifi"; priority = 10; };
-          modem = { interface = "eth2"; kind = "wwan"; priority = 50; };
+          wifi0 = {
+            interface = "eth1";
+            kind = "wifi";
+            priority = 10;
+          };
+          modem = {
+            interface = "eth2";
+            kind = "wwan";
+            priority = 50;
+          };
         };
         powerPolicy = {
           onBattery = "preferredOnly";

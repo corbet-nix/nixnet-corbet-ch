@@ -34,13 +34,18 @@
 let
   # Loads on no kernel: `prot0col` is not a match. Passes every Nix type check,
   # which is exactly the class of failure this behaviour is about.
-  unloadable = [{
-    match = "ip prot0col 6";
-    comment = "deliberately unloadable -- FW-3 fixture";
-  }];
+  unloadable = [
+    {
+      match = "ip prot0col 6";
+      comment = "deliberately unloadable -- FW-3 fixture";
+    }
+  ];
 
   firewalled = {
-    nixnet.interfaces.eth1.addressing = { v4 = "static"; v6 = "none"; };
+    nixnet.interfaces.eth1.addressing = {
+      v4 = "static";
+      v6 = "none";
+    };
     nixnet.firewall = {
       enable = true;
       management.interfaces = [ "eth1" ];
@@ -61,7 +66,10 @@ let
     systemd.services.nixnet-test-lock-module-loading = {
       description = "nixnet test: forbid module loading after the initrd";
       wantedBy = [ "sysinit.target" ];
-      before = [ "sysinit.target" "nixnet-firewall.service" ];
+      before = [
+        "sysinit.target"
+        "nixnet-firewall.service"
+      ];
       after = [ "systemd-modules-load.service" ];
       unitConfig.DefaultDependencies = false;
       serviceConfig.Type = "oneshot";
@@ -76,10 +84,28 @@ in
   behaviours = [ "FW-3" ];
   requiresModules = [ "firewall.nix" ];
   requiresOptions = [
-    [ "nixnet" "firewall" "enable" ]
-    [ "nixnet" "firewall" "silentDrops" ]
-    [ "nixnet" "firewall" "autoRevert" "enable" ]
-    [ "nixnet" "interfaces" "addressing" "v4" ]
+    [
+      "nixnet"
+      "firewall"
+      "enable"
+    ]
+    [
+      "nixnet"
+      "firewall"
+      "silentDrops"
+    ]
+    [
+      "nixnet"
+      "firewall"
+      "autoRevert"
+      "enable"
+    ]
+    [
+      "nixnet"
+      "interfaces"
+      "addressing"
+      "v4"
+    ]
   ];
 
   test = { modules, baseline }: {
@@ -88,7 +114,12 @@ in
     nodes = {
       # Boots healthy, then switches to a generation whose ruleset cannot load.
       machine = { ... }: {
-        imports = [ modules.core modules.firewall baseline firewalled ];
+        imports = [
+          modules.core
+          modules.firewall
+          baseline
+          firewalled
+        ];
         virtualisation.vlans = [ 1 ];
         specialisation.broken.configuration = {
           nixnet.firewall.silentDrops = unloadable;
@@ -98,7 +129,12 @@ in
       # Boots straight into the unloadable ruleset: the no-previous-state case,
       # where "the table is absent" is the only thing left to notice.
       bootbroken = { ... }: {
-        imports = [ modules.core modules.firewall baseline firewalled ];
+        imports = [
+          modules.core
+          modules.firewall
+          baseline
+          firewalled
+        ];
         virtualisation.vlans = [ 1 ];
         nixnet.firewall.silentDrops = unloadable;
       };
@@ -108,7 +144,13 @@ in
       # conntrack expressions, rate limiter and AF_PACKET must all exist before
       # nixnet runs, without demand-loading hiding an incomplete module.
       modulelocked = { ... }: {
-        imports = [ modules.core modules.firewall baseline firewalled lockModuleLoading ];
+        imports = [
+          modules.core
+          modules.firewall
+          baseline
+          firewalled
+          lockModuleLoading
+        ];
         nixnet.firewall.management.rateLimitNew = "6/minute";
       };
 
@@ -116,7 +158,12 @@ in
       # generation.  On a clean boot absence is already proven and that
       # teardown must not degrade the host even after module loading is locked.
       disabledlocked = { ... }: {
-        imports = [ modules.core modules.firewall baseline lockModuleLoading ];
+        imports = [
+          modules.core
+          modules.firewall
+          baseline
+          lockModuleLoading
+        ];
       };
 
       # A second machine, because FW-3's "Not" is about reachability and

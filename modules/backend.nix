@@ -19,7 +19,10 @@ let
     (lib.optional cfg.networkManager.enable "wpa-supplicant")
     (lib.optional cfg.networkManager.applet.enable "networkmanager-applet")
     (lib.optional cfg.modemManager.enable "modemmanager")
-    (lib.optionals cfg.bluez.enable [ "bluez" "bluez-utils" ])
+    (lib.optionals cfg.bluez.enable [
+      "bluez"
+      "bluez-utils"
+    ])
     (lib.optional cfg.bluez.obex.enable "bluez-obex")
     (lib.optional cfg.bluez.hid2hci.enable "bluez-hid2hci")
     (lib.optional cfg.bpftune.enable "bpftune")

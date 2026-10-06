@@ -26,7 +26,10 @@ rustPlatform.buildRustPackage {
   meta = {
     description = "Provider-agnostic transport failover daemon: peer address publish + uplink route-metric publish, health-checked, hysteresis-damped";
     homepage = "https://github.com/corbet-nix/nixnet-corbet-ch";
-    license = with lib.licenses; [ mit asl20 ];
+    license = with lib.licenses; [
+      mit
+      asl20
+    ];
     mainProgram = "nixnetd";
     platforms = lib.platforms.linux;
   };

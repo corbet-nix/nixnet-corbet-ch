@@ -22,10 +22,8 @@ let
   # Discrete ports and ranges share one set — nftables mixes `22, 100-200` freely inside a single
   # `{ }`, and a rule with exactly one spec total (one port, or one bare range) renders without
   # braces via `set` above.
-  portsOf = r: set (
-    (map toString r.ports)
-    ++ (map (pr: "${toString pr.from}-${toString pr.to}") r.portRanges)
-  );
+  portsOf =
+    r: set ((map toString r.ports) ++ (map (pr: "${toString pr.from}-${toString pr.to}") r.portRanges));
 
   # Aligned block size -> prefix length. Only the nine sizes a /24's host part can hold, because
   # that is the only shape `octetRangeToCidrs` below can be asked for.
@@ -42,11 +40,19 @@ let
   };
 
   # Biggest power-of-two block that starts ON `start`'s own alignment and still fits in `remaining`.
-  largestBlock = start: remaining:
-    lib.foldl'
-      (acc: size: if size <= remaining && lib.mod start size == 0 then size else acc)
+  largestBlock =
+    start: remaining:
+    lib.foldl' (acc: size: if size <= remaining && lib.mod start size == 0 then size else acc) 1 [
       1
-      [ 1 2 4 8 16 32 64 128 256 ];
+      2
+      4
+      8
+      16
+      32
+      64
+      128
+      256
+    ];
 
 in
 rec {
@@ -65,27 +71,30 @@ rec {
   # Exact, not approximate: an unaligned band renders as several CIDRs (3-9 -> .3/32, .4/30, .8/31)
   # rather than being rounded out to a prefix that would swallow addresses the operator never put
   # in that band.
-  octetRangeToCidrs = base: min: max:
+  octetRangeToCidrs =
+    base: min: max:
     let
-      go = start:
-        if start > max then [ ]
+      go =
+        start:
+        if start > max then
+          [ ]
         else
-          let block = largestBlock start (max - start + 1);
-          in [ "${base}.${toString start}/${toString prefixLenOf.${toString block}}" ]
-            ++ go (start + block);
+          let
+            block = largestBlock start (max - start + 1);
+          in
+          [ "${base}.${toString start}/${toString prefixLenOf.${toString block}}" ] ++ go (start + block);
     in
     go min;
 
   # One accept rule, as one line per source prefix. Order of matchers is deliberate: cheapest
   # discriminator first (interface, then source, then protocol/port) so the common reject path
   # exits early.
-  ruleLines = r:
+  ruleLines =
+    r:
     let
       iif = optionalString (r.interface != null) "iifname \"${r.interface}\" ";
       # v4 and v6 sources need different matchers, so a rule carrying both emits two lines.
-      srcs =
-        (map (s: "ip saddr ${s} ") r.sourcesV4)
-        ++ (map (s: "ip6 saddr ${s} ") r.sourcesV6);
+      srcs = (map (s: "ip saddr ${s} ") r.sourcesV4) ++ (map (s: "ip6 saddr ${s} ") r.sourcesV6);
       src = if srcs == [ ] then [ "" ] else srcs;
       comment = optionalString (r.comment != "") "  # ${r.comment}";
     in
@@ -119,7 +128,8 @@ rec {
   # set stays small on a host being scanned continuously.
   mgmtSetTimeout = "10m";
 
-  managementSetLines = cfg:
+  managementSetLines =
+    cfg:
     lib.optionals (cfg.management.rateLimitNew != null && cfg.management.interfaces != [ ]) [
       "set ${mgmtSetV4} {"
       "  type ipv4_addr"
@@ -134,17 +144,21 @@ rec {
       "}"
     ];
 
-  managementLines = cfg:
-    lib.concatMap
-      (i:
-        if cfg.management.rateLimitNew == null then
-          [ "iifname \"${i}\" tcp dport ${toString cfg.management.port} accept  # nixnet: management, never removable" ]
-        else [
+  managementLines =
+    cfg:
+    lib.concatMap (
+      i:
+      if cfg.management.rateLimitNew == null then
+        [
+          "iifname \"${i}\" tcp dport ${toString cfg.management.port} accept  # nixnet: management, never removable"
+        ]
+      else
+        [
           "iifname \"${i}\" meta nfproto ipv4 tcp dport ${toString cfg.management.port} ct state new add @${mgmtSetV4} { ip saddr limit rate ${cfg.management.rateLimitNew} } accept  # nixnet: management, rate-limited per source"
           "iifname \"${i}\" meta nfproto ipv6 tcp dport ${toString cfg.management.port} ct state new add @${mgmtSetV6} { ip6 saddr limit rate ${cfg.management.rateLimitNew} } accept  # nixnet: management, rate-limited per source"
           "iifname \"${i}\" tcp dport ${toString cfg.management.port} ct state new drop  # nixnet: management, this source is over its rate"
-        ])
-      cfg.management.interfaces;
+        ]
+    ) cfg.management.interfaces;
 
   # Conntrack + loopback + ICMP. Every one of these is load-bearing:
   #   - established/related first: the single most-hit rule, so it goes at the top.
@@ -192,13 +206,16 @@ rec {
   # Client direction only: server -> client on v4, and the link-local destination the RFC 8415
   # client binds on v6. A host that SERVES DHCP declares that in `allow`, where it is visible;
   # accepting dport 67 here would quietly turn every DHCP-addressed host into one.
-  dhcpClientLines = { v4Interfaces, v6Interfaces }:
-    (map
-      (i: "iifname \"${i}\" meta nfproto ipv4 udp sport 67 udp dport 68 accept  # nixnet: DHCPv4 client, derived from nixnet.interfaces.${i}.addressing.v4")
-      v4Interfaces)
-    ++ (map
-      (i: "iifname \"${i}\" ip6 daddr fe80::/64 udp dport 546 accept  # nixnet: DHCPv6 client, derived from nixnet.interfaces.${i}.addressing.v6")
-      v6Interfaces);
+  dhcpClientLines =
+    { v4Interfaces, v6Interfaces }:
+    (map (
+      i:
+      "iifname \"${i}\" meta nfproto ipv4 udp sport 67 udp dport 68 accept  # nixnet: DHCPv4 client, derived from nixnet.interfaces.${i}.addressing.v4"
+    ) v4Interfaces)
+    ++ (map (
+      i:
+      "iifname \"${i}\" ip6 daddr fe80::/64 udp dport 546 accept  # nixnet: DHCPv6 client, derived from nixnet.interfaces.${i}.addressing.v6"
+    ) v6Interfaces);
 
   # Blanket accept for an interface, both directions, in a FORWARD chain. Used for the routed
   # overlay path — see modules/firewall.nix for the fact this is derived from and the failure it

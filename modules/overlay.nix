@@ -17,16 +17,25 @@
 # Wraps upstream `services.netbird` — never reimplements NetBird's own
 # install/config management, the same boundary every provider in this repo
 # draws (docs/providers.md's "What a provider MUST do" section).
-{ config, lib, options, pkgs, ... }:
+{
+  config,
+  lib,
+  options,
+  pkgs,
+  ...
+}:
 
 let
   cfg = config.nixnet.overlay;
   tl = import ../lib/tooling.nix { inherit lib; };
   q = lib.escapeShellArg;
 
-  stripPort = url:
-    let match = builtins.match "(.*):[0-9]+" url;
-    in if match == null then url else builtins.head match;
+  stripPort =
+    url:
+    let
+      match = builtins.match "(.*):[0-9]+" url;
+    in
+    if match == null then url else builtins.head match;
 
   # This module writes an nftables table of its own (below), so it owes the host the same thing
   # modules/firewall.nix does: the means to READ that table. The failure is not hypothetical — a
@@ -34,7 +43,10 @@ let
   # anywhere on it. `applyScript` runs nft from a store path, so the table went up and stayed up
   # and nothing complained; the operator simply had no way to ask whether the confinement was
   # still there. lib/tooling.nix names the tool per backend, `null` included.
-  tooling = tl.resolve { inherit pkgs options; names = cfg.tooling; };
+  tooling = tl.resolve {
+    inherit pkgs options;
+    names = cfg.tooling;
+  };
 
   # An address family is decided per-entry rather than per-option, so one
   # `advertiseRoutes` list can carry both families and each rule lands in the
@@ -65,11 +77,13 @@ let
     "nft_chain_nat"
     "nft_masq"
     "tun"
-  ] ++ lib.optional
-    # Linux 7.2 folds nfnetlink into netfilter core (d4349ba9872d); it no
-    # longer has a standalone module for the initrd module closure to copy.
-    (lib.versionOlder config.boot.kernelPackages.kernel.version "7.2")
-    "nfnetlink";
+  ]
+  ++
+    lib.optional
+      # Linux 7.2 folds nfnetlink into netfilter core (d4349ba9872d); it no
+      # longer has a standalone module for the initrd module closure to copy.
+      (lib.versionOlder config.boot.kernelPackages.kernel.version "7.2")
+      "nfnetlink";
 
   overlayRulesActive = cfg.enable && cfg.advertiseRoutes != [ ];
 
@@ -86,27 +100,29 @@ let
   confinedV6 = lib.filter isV6 confinedRanges;
 
   confineChain = fam: allowed: routes: ''
-  chain ext-confine-${fam} {
-${indent (map (h: "${daddr h} return") allowed ++ map (c: "${daddr c} drop") routes)}
-  }
-'';
+      chain ext-confine-${fam} {
+    ${indent (map (h: "${daddr h} return") allowed ++ map (c: "${daddr c} drop") routes)}
+      }
+  '';
 
-  v4Confine = lib.optionalString (confinedV4 != [ ])
-    (confineChain "v4" (lib.filter (a: !isV6 a) cfg.confineExternalAllow) v4Routes);
-  v6Confine = lib.optionalString (confinedV6 != [ ])
-    (confineChain "v6" (lib.filter isV6 cfg.confineExternalAllow) v6Routes);
+  v4Confine = lib.optionalString (confinedV4 != [ ]) (
+    confineChain "v4" (lib.filter (a: !isV6 a) cfg.confineExternalAllow) v4Routes
+  );
+  v6Confine = lib.optionalString (confinedV6 != [ ]) (
+    confineChain "v6" (lib.filter isV6 cfg.confineExternalAllow) v6Routes
+  );
 
   confineJumps =
     map (r: "iifname \"${cfg.overlayInterface}\" ${saddr r} jump ext-confine-v4") confinedV4
     ++ map (r: "iifname \"${cfg.overlayInterface}\" ${saddr r} jump ext-confine-v6") confinedV6;
 
   confineRules = lib.optionalString (confinedRanges != [ ]) ''
-${v4Confine}${v6Confine}
-  chain prerouting {
-    type filter hook prerouting priority raw; policy accept;
-${indent confineJumps}
-  }
-'';
+    ${v4Confine}${v6Confine}
+      chain prerouting {
+        type filter hook prerouting priority raw; policy accept;
+    ${indent confineJumps}
+      }
+  '';
 
   # IPv4 only, deliberately. Masquerading IPv6 would break the end-to-end
   # addressing that is the entire reason to advertise a v6 prefix at all --
@@ -114,16 +130,16 @@ ${indent confineJumps}
   # this peer's. If a v6 route is advertised it is confined by the same
   # table above and simply not source-NATed.
   snatRules = lib.optionalString (v4Routes != [ ]) ''
-  chain postrouting {
-    type nat hook postrouting priority srcnat; policy accept;
-${indent (map (c: "ip saddr ${c} oifname \"${cfg.overlayInterface}\" masquerade") v4Routes)}
-  }
-'';
+      chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+    ${indent (map (c: "ip saddr ${c} oifname \"${cfg.overlayInterface}\" masquerade") v4Routes)}
+      }
+  '';
 
   ruleset = ''
-table inet ${tableName} {
-${confineRules}${snatRules}}
-'';
+    table inet ${tableName} {
+    ${confineRules}${snatRules}}
+  '';
 
   # The atomic replace idiom: declare the table (a no-op when it already
   # exists), delete it, then define it for real -- all inside ONE `nft -f`
@@ -135,7 +151,10 @@ ${confineRules}${snatRules}}
   # last time one of these was renamed.
   applyScript = pkgs.writeShellApplication {
     name = "nixnet-overlay-firewall-apply";
-    runtimeInputs = [ pkgs.nftables pkgs.iptables ];
+    runtimeInputs = [
+      pkgs.nftables
+      pkgs.iptables
+    ];
     text = ''
       nft -f - <<'NFT_EOF'
       table inet ${tableName} {}
@@ -191,7 +210,9 @@ ${confineRules}${snatRules}}
         }
 
         cleanup_legacy_chain NIXNET-EXT-CONFINE
-        ${lib.concatMapStringsSep "\n" (chain: "cleanup_legacy_chain ${lib.escapeShellArg chain}") cfg.legacyChains}
+        ${lib.concatMapStringsSep "\n" (
+          chain: "cleanup_legacy_chain ${lib.escapeShellArg chain}"
+        ) cfg.legacyChains}
       fi
     '';
   };
@@ -272,7 +293,10 @@ in
     confineExternalAllow = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
-      example = [ "192.0.2.125" "192.0.2.126" ];
+      example = [
+        "192.0.2.125"
+        "192.0.2.126"
+      ];
       description = "LAN hosts the confined external range MAY still reach. Everything else on the LAN is dropped for that range.";
     };
 
@@ -357,7 +381,11 @@ in
       # last known-good table until the new atomic nft transaction succeeds.
       systemd.services.nixnet-overlay-firewall = {
         description = "nixnet overlay packet-path rules (own nftables table: ${tableName})";
-        after = [ "network-pre.target" "firewall.service" "nftables.service" ];
+        after = [
+          "network-pre.target"
+          "firewall.service"
+          "nftables.service"
+        ];
         wantedBy = [ "multi-user.target" ];
         # Anything that rebuilds the host ruleset can flush this table out from
         # under us -- nixpkgs' own nftables module defaults to `flush ruleset`
@@ -365,7 +393,8 @@ in
         # partOf makes their restart restart us, so the rules come back instead
         # of silently staying gone. Only wired to units this host actually has:
         # a partOf on an absent unit would be dead weight.
-        partOf = lib.optional config.networking.firewall.enable "firewall.service"
+        partOf =
+          lib.optional config.networking.firewall.enable "firewall.service"
           ++ lib.optional config.networking.nftables.enable "nftables.service";
         serviceConfig = {
           Type = "oneshot";
@@ -376,200 +405,211 @@ in
     }
 
     (lib.mkIf cfg.enable {
-    services.netbird.enable = true;
+      services.netbird.enable = true;
 
-    # The means to read the table this module is about to install. `environment.systemPackages` is
-    # the same option name under NixOS and under system-manager (the latter buildEnv's it into
-    # /run/system-manager/sw and prepends that to PATH), so no backend branch belongs here — the
-    # part that varies per backend is the package name, and lib/tooling.nix holds it.
-    environment.systemPackages = tooling.packages;
+      # The means to read the table this module is about to install. `environment.systemPackages` is
+      # the same option name under NixOS and under system-manager (the latter buildEnv's it into
+      # /run/system-manager/sw and prepends that to PATH), so no backend branch belongs here — the
+      # part that varies per backend is the package name, and lib/tooling.nix holds it.
+      environment.systemPackages = tooling.packages;
 
-    warnings = lib.optional (tooling.unavailable != [ ])
-      (tl.unavailableWarning {
-        option = "nixnet.overlay.tooling";
-        inherit (tooling) backend unavailable;
-      });
-
-    assertions = [
-      # Both of these used to be silent no-ops: every firewall rule this
-      # module writes is gated on advertiseRoutes, so a confinement declared
-      # without one was simply never installed -- the most dangerous possible
-      # failure for a rule whose entire job is to deny traffic.
-      {
-        assertion = cfg.confineExternalRanges == [ ] || cfg.advertiseRoutes != [ ];
-        message = ''
-          nixnet.overlay.confineExternalRanges is set but advertiseRoutes is empty.
-          The confinement only has meaning on a routing peer -- with no advertised
-          CIDR there is no LAN traffic to confine, and nothing would be installed.
-          Either advertise the LAN this peer routes, or drop the confinement.
-        '';
-      }
-      {
-        assertion = cfg.confineExternalAllow == [ ] || cfg.confineExternalRanges != [ ];
-        message = ''
-          nixnet.overlay.confineExternalAllow lists hosts but confineExternalRanges
-          is empty, so there is no confined range for them to be exceptions to.
-          These allowances would have no effect.
-        '';
-      }
-      # The half-configured case, and the reason this is an error rather than
-      # a warning: a v4-only confinement alongside an advertised v6 prefix
-      # reads as "the overlay is confined" while leaving the whole v6 LAN
-      # reachable by every external device.
-      {
-        assertion = cfg.confineExternalRanges == [ ] || v6Routes == [ ] || confinedV6 != [ ];
-        message = ''
-          nixnet.overlay advertises the IPv6 prefix(es) ${lib.concatStringsSep ", " v6Routes}
-          and declares a confinement, but confineExternalRanges contains no IPv6
-          range. A v4 source range cannot match v6 packets, so those prefixes would
-          be reachable by every external device the confinement is meant to fence
-          off. Add the external band's IPv6 range, or stop advertising IPv6 here.
-        '';
-      }
-      {
-        assertion = cfg.confineExternalRanges == [ ] || v4Routes == [ ] || confinedV4 != [ ];
-        message = ''
-          nixnet.overlay advertises the IPv4 CIDR(s) ${lib.concatStringsSep ", " v4Routes}
-          and declares a confinement, but confineExternalRanges contains no IPv4
-          range, so nothing confines v4 traffic to them.
-        '';
-      }
-    ];
-
-    # A routing peer must forward between the overlay interface and the LAN.
-    boot.kernel.sysctl = lib.mkMerge [
-      (lib.mkIf (v4Routes != [ ]) { "net.ipv4.ip_forward" = lib.mkDefault 1; })
-      # v6 forwarding is enabled ONLY when a v6 prefix is actually advertised.
-      # It used to be turned on unconditionally alongside v4 while this module
-      # wrote no v6 rules at all, which left a routing peer forwarding IPv6
-      # both unconfined and un-NATed -- an open path around the very
-      # confinement the v4 side was carefully building. Enabling a forwarding
-      # plane you do not filter is strictly worse than not enabling it.
-      (lib.mkIf (v6Routes != [ ]) { "net.ipv6.conf.all.forwarding" = lib.mkDefault 1; })
-    ];
-
-    # ── The overlay's own packet-path rules, in a table this module owns ──
-    #
-    # These are NOT host firewall policy (which ports are open, who may
-    # administer this box) -- they are the routing-peer mechanism's own
-    # requirements: source-NAT so a client-less LAN device can reach out
-    # through this peer, and a confinement so an untrusted overlay band
-    # cannot reach past the hosts it is allowed. They belong to whoever owns
-    # the overlay, which is this module.
-    #
-    # They used to be installed through networking.firewall.extraCommands.
-    # That coupled a mechanism to a policy module AND to one specific
-    # backend: extraCommands is honoured only by the iptables backend, so on
-    # a host whose firewall is nftables-backed it is an eval error, and on a
-    # host with networking.firewall disabled entirely -- the configuration
-    # every nftables-native firewall project requires -- these rules are
-    # discarded with NO ERROR AT ALL. Silently losing a deny rule is the
-    # worst failure mode available, and it was one `mkForce false` away on
-    # any host that adopted such a firewall.
-    #
-    # An owned `inet` table sidesteps all of it. nftables lets several tables
-    # hook the same point and runs them all, so this coexists with the
-    # nixpkgs firewall (either backend), with a third-party nftables
-    # ruleset, and with NetBird's own tables, without any of them needing to
-    # know this exists. One `inet` table also covers v4 and v6 together,
-    # which is what makes confining an advertised v6 prefix possible at all.
-    # ── LAN → overlay egress SOURCE-NAT ──────────────────────────────────
-    # advertiseRoutes gives the OVERLAY reach INTO the LAN (overlay peer →
-    # LAN device). The REVERSE — a client-less LAN device reaching OUT to
-    # an overlay peer by routing through this peer — needs one thing
-    # NetBird does NOT add: a source-NAT, so the overlay sees the traffic
-    # as THIS peer (which is a real, enrolled peer) and the reply routes
-    # back. FORWARDING itself is already permitted — NetBird, as a routing
-    # peer, blanket-accepts inbound-from-overlay in the FORWARD chain — so
-    # no explicit forward rule is needed for reachability. That blanket
-    # accept is also why untrusted externals need confineExternalRanges
-    # above (a source-scoped raw-PREROUTING DROP, layer-agnostic). Gated
-    # on advertiseRoutes so only a routing peer carries it; idempotent -C
-    # guard.
-    # ── Headless enrollment ──────────────────────────────────────────────
-    # One-shot: reconnect an existing identity first, and use the setup key
-    # only when that cannot recover. Skips when management is already connected
-    # to the declared endpoint.
-    # Ordered after the netbird daemon + network so `netbird up` can reach
-    # the management server. Note: `nixnet.netbird`'s own reprovisioning
-    # (netbird-provider.nix) is a stricter, LOUDLY-failing alternative to
-    # this same job for a host that also wants active drift detection. This
-    # oneshot only runs at unit start; failures are loud and retry every 30s.
-    systemd.services.nixnet-overlay-enroll = {
-      description = "Enroll ${cfg.hostname} into NetBird (${cfg.managementUrl})";
-      after = [ "netbird.service" "network-online.target" ];
-      wants = [ "netbird.service" "network-online.target" ];
-      wantedBy = [ "multi-user.target" ];
-      path = [ pkgs.netbird pkgs.coreutils pkgs.jq ];
-      unitConfig.StartLimitIntervalSec = 0;
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-        Restart = lib.mkDefault "on-failure";
-        RestartSec = lib.mkDefault "30s";
-        TimeoutStartSec = "3min";
-      };
-      script = ''
-        set -euo pipefail
-
-        connected_to_expected_management() {
-          local status_json mgmt_url normalized
-          status_json=$(netbird status --json 2>/dev/null || true)
-          mgmt_url=$(jq -r '.management.url // empty' <<<"$status_json" 2>/dev/null || true)
-          normalized="$mgmt_url"
-          case "''${mgmt_url##*:}" in
-            ""|*[!0-9]*) : ;;
-            *) normalized="''${mgmt_url%:*}" ;;
-          esac
-          [ "$(jq -r '.management.connected // false' <<<"$status_json" 2>/dev/null || echo false)" = true ] \
-            && { [ -z "$mgmt_url" ] || [ "$normalized" = ${q (stripPort cfg.managementUrl)} ]; }
+      warnings = lib.optional (tooling.unavailable != [ ]) (
+        tl.unavailableWarning {
+          option = "nixnet.overlay.tooling";
+          inherit (tooling) backend unavailable;
         }
+      );
 
-        wait_connected() {
+      assertions = [
+        # Both of these used to be silent no-ops: every firewall rule this
+        # module writes is gated on advertiseRoutes, so a confinement declared
+        # without one was simply never installed -- the most dangerous possible
+        # failure for a rule whose entire job is to deny traffic.
+        {
+          assertion = cfg.confineExternalRanges == [ ] || cfg.advertiseRoutes != [ ];
+          message = ''
+            nixnet.overlay.confineExternalRanges is set but advertiseRoutes is empty.
+            The confinement only has meaning on a routing peer -- with no advertised
+            CIDR there is no LAN traffic to confine, and nothing would be installed.
+            Either advertise the LAN this peer routes, or drop the confinement.
+          '';
+        }
+        {
+          assertion = cfg.confineExternalAllow == [ ] || cfg.confineExternalRanges != [ ];
+          message = ''
+            nixnet.overlay.confineExternalAllow lists hosts but confineExternalRanges
+            is empty, so there is no confined range for them to be exceptions to.
+            These allowances would have no effect.
+          '';
+        }
+        # The half-configured case, and the reason this is an error rather than
+        # a warning: a v4-only confinement alongside an advertised v6 prefix
+        # reads as "the overlay is confined" while leaving the whole v6 LAN
+        # reachable by every external device.
+        {
+          assertion = cfg.confineExternalRanges == [ ] || v6Routes == [ ] || confinedV6 != [ ];
+          message = ''
+            nixnet.overlay advertises the IPv6 prefix(es) ${lib.concatStringsSep ", " v6Routes}
+            and declares a confinement, but confineExternalRanges contains no IPv6
+            range. A v4 source range cannot match v6 packets, so those prefixes would
+            be reachable by every external device the confinement is meant to fence
+            off. Add the external band's IPv6 range, or stop advertising IPv6 here.
+          '';
+        }
+        {
+          assertion = cfg.confineExternalRanges == [ ] || v4Routes == [ ] || confinedV4 != [ ];
+          message = ''
+            nixnet.overlay advertises the IPv4 CIDR(s) ${lib.concatStringsSep ", " v4Routes}
+            and declares a confinement, but confineExternalRanges contains no IPv4
+            range, so nothing confines v4 traffic to them.
+          '';
+        }
+      ];
+
+      # A routing peer must forward between the overlay interface and the LAN.
+      boot.kernel.sysctl = lib.mkMerge [
+        (lib.mkIf (v4Routes != [ ]) { "net.ipv4.ip_forward" = lib.mkDefault 1; })
+        # v6 forwarding is enabled ONLY when a v6 prefix is actually advertised.
+        # It used to be turned on unconditionally alongside v4 while this module
+        # wrote no v6 rules at all, which left a routing peer forwarding IPv6
+        # both unconfined and un-NATed -- an open path around the very
+        # confinement the v4 side was carefully building. Enabling a forwarding
+        # plane you do not filter is strictly worse than not enabling it.
+        (lib.mkIf (v6Routes != [ ]) { "net.ipv6.conf.all.forwarding" = lib.mkDefault 1; })
+      ];
+
+      # ── The overlay's own packet-path rules, in a table this module owns ──
+      #
+      # These are NOT host firewall policy (which ports are open, who may
+      # administer this box) -- they are the routing-peer mechanism's own
+      # requirements: source-NAT so a client-less LAN device can reach out
+      # through this peer, and a confinement so an untrusted overlay band
+      # cannot reach past the hosts it is allowed. They belong to whoever owns
+      # the overlay, which is this module.
+      #
+      # They used to be installed through networking.firewall.extraCommands.
+      # That coupled a mechanism to a policy module AND to one specific
+      # backend: extraCommands is honoured only by the iptables backend, so on
+      # a host whose firewall is nftables-backed it is an eval error, and on a
+      # host with networking.firewall disabled entirely -- the configuration
+      # every nftables-native firewall project requires -- these rules are
+      # discarded with NO ERROR AT ALL. Silently losing a deny rule is the
+      # worst failure mode available, and it was one `mkForce false` away on
+      # any host that adopted such a firewall.
+      #
+      # An owned `inet` table sidesteps all of it. nftables lets several tables
+      # hook the same point and runs them all, so this coexists with the
+      # nixpkgs firewall (either backend), with a third-party nftables
+      # ruleset, and with NetBird's own tables, without any of them needing to
+      # know this exists. One `inet` table also covers v4 and v6 together,
+      # which is what makes confining an advertised v6 prefix possible at all.
+      # ── LAN → overlay egress SOURCE-NAT ──────────────────────────────────
+      # advertiseRoutes gives the OVERLAY reach INTO the LAN (overlay peer →
+      # LAN device). The REVERSE — a client-less LAN device reaching OUT to
+      # an overlay peer by routing through this peer — needs one thing
+      # NetBird does NOT add: a source-NAT, so the overlay sees the traffic
+      # as THIS peer (which is a real, enrolled peer) and the reply routes
+      # back. FORWARDING itself is already permitted — NetBird, as a routing
+      # peer, blanket-accepts inbound-from-overlay in the FORWARD chain — so
+      # no explicit forward rule is needed for reachability. That blanket
+      # accept is also why untrusted externals need confineExternalRanges
+      # above (a source-scoped raw-PREROUTING DROP, layer-agnostic). Gated
+      # on advertiseRoutes so only a routing peer carries it; idempotent -C
+      # guard.
+      # ── Headless enrollment ──────────────────────────────────────────────
+      # One-shot: reconnect an existing identity first, and use the setup key
+      # only when that cannot recover. Skips when management is already connected
+      # to the declared endpoint.
+      # Ordered after the netbird daemon + network so `netbird up` can reach
+      # the management server. Note: `nixnet.netbird`'s own reprovisioning
+      # (netbird-provider.nix) is a stricter, LOUDLY-failing alternative to
+      # this same job for a host that also wants active drift detection. This
+      # oneshot only runs at unit start; failures are loud and retry every 30s.
+      systemd.services.nixnet-overlay-enroll = {
+        description = "Enroll ${cfg.hostname} into NetBird (${cfg.managementUrl})";
+        after = [
+          "netbird.service"
+          "network-online.target"
+        ];
+        wants = [
+          "netbird.service"
+          "network-online.target"
+        ];
+        wantedBy = [ "multi-user.target" ];
+        path = [
+          pkgs.netbird
+          pkgs.coreutils
+          pkgs.jq
+        ];
+        unitConfig.StartLimitIntervalSec = 0;
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          Restart = lib.mkDefault "on-failure";
+          RestartSec = lib.mkDefault "30s";
+          TimeoutStartSec = "3min";
+        };
+        script = ''
+          set -euo pipefail
+
+          connected_to_expected_management() {
+            local status_json mgmt_url normalized
+            status_json=$(netbird status --json 2>/dev/null || true)
+            mgmt_url=$(jq -r '.management.url // empty' <<<"$status_json" 2>/dev/null || true)
+            normalized="$mgmt_url"
+            case "''${mgmt_url##*:}" in
+              ""|*[!0-9]*) : ;;
+              *) normalized="''${mgmt_url%:*}" ;;
+            esac
+            [ "$(jq -r '.management.connected // false' <<<"$status_json" 2>/dev/null || echo false)" = true ] \
+              && { [ -z "$mgmt_url" ] || [ "$normalized" = ${q (stripPort cfg.managementUrl)} ]; }
+          }
+
+          wait_connected() {
+            for i in {1..30}; do
+              connected_to_expected_management && return 0
+              sleep 1
+            done
+            return 1
+          }
+
+          # Wait for the daemon socket.
           for i in {1..30}; do
-            connected_to_expected_management && return 0
+            if netbird status >/dev/null 2>&1; then break; fi
             sleep 1
           done
-          return 1
-        }
+          if connected_to_expected_management; then
+            echo "already enrolled and connected"
+            exit 0
+          fi
 
-        # Wait for the daemon socket.
-        for i in {1..30}; do
-          if netbird status >/dev/null 2>&1; then break; fi
-          sleep 1
-        done
-        if connected_to_expected_management; then
-          echo "already enrolled and connected"
-          exit 0
-        fi
+          # Preserve an existing peer identity whenever possible. Re-keying a
+          # merely disconnected daemon can create a duplicate peer and orphan
+          # routes attached to the original server-side identity.
+          if timeout 30 netbird up --management-url ${q cfg.managementUrl} \
+              && wait_connected; then
+            echo "reconnected existing NetBird identity"
+            exit 0
+          fi
 
-        # Preserve an existing peer identity whenever possible. Re-keying a
-        # merely disconnected daemon can create a duplicate peer and orphan
-        # routes attached to the original server-side identity.
-        if timeout 30 netbird up --management-url ${q cfg.managementUrl} \
-            && wait_connected; then
-          echo "reconnected existing NetBird identity"
-          exit 0
-        fi
-
-        if [ ! -r ${q cfg.setupKeyFile} ]; then
-          echo "no readable setup key at ${cfg.setupKeyFile}; enrollment cannot proceed" >&2
-          exit 1
-        fi
-        netbird down || true
-        # `--setup-key-file`, never `--setup-key "$(cat ...)"`: the latter
-        # hands a long-lived, reusable setup key to netbird as an argv
-        # element, and /proc/<pid>/cmdline is world-readable on a default
-        # Linux host (no hidepid=, no ProtectProc=) -- any local uid could
-        # read it and enroll an arbitrary peer into the account. The flag
-        # reads the same root-readable file checked just above.
-        timeout 30 netbird up \
-          --management-url ${q cfg.managementUrl} \
-          --setup-key-file ${q cfg.setupKeyFile} \
-          --hostname ${q cfg.hostname}
-        wait_connected
-      '';
-    };
+          if [ ! -r ${q cfg.setupKeyFile} ]; then
+            echo "no readable setup key at ${cfg.setupKeyFile}; enrollment cannot proceed" >&2
+            exit 1
+          fi
+          netbird down || true
+          # `--setup-key-file`, never `--setup-key "$(cat ...)"`: the latter
+          # hands a long-lived, reusable setup key to netbird as an argv
+          # element, and /proc/<pid>/cmdline is world-readable on a default
+          # Linux host (no hidepid=, no ProtectProc=) -- any local uid could
+          # read it and enroll an arbitrary peer into the account. The flag
+          # reads the same root-readable file checked just above.
+          timeout 30 netbird up \
+            --management-url ${q cfg.managementUrl} \
+            --setup-key-file ${q cfg.setupKeyFile} \
+            --hostname ${q cfg.hostname}
+          wait_connected
+        '';
+      };
     })
   ];
 }

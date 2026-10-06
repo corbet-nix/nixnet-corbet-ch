@@ -44,8 +44,17 @@ in
   behaviours = [ "STALE-2" ];
   requiresModules = [ ];
   requiresOptions = [
-    [ "nixnet" "peers" "onAllDown" ]
-    [ "nixnet" "peers" "lastKnownGood" "maxAgeSec" ]
+    [
+      "nixnet"
+      "peers"
+      "onAllDown"
+    ]
+    [
+      "nixnet"
+      "peers"
+      "lastKnownGood"
+      "maxAgeSec"
+    ]
   ];
 
   test = { modules, baseline }: {
@@ -59,7 +68,10 @@ in
       };
 
       host = { nodes, ... }: {
-        imports = [ modules.core baseline ];
+        imports = [
+          modules.core
+          baseline
+        ];
         virtualisation.vlans = [ 1 ];
 
         nixnet = {
@@ -74,11 +86,16 @@ in
             hostnames = [ "host-a.example.org" ];
             onAllDown = "lastKnownGood";
             lastKnownGood.maxAgeSec = maxAgeSec;
-            transports = [{
-              address = nodes.peer.networking.primaryIPAddress;
-              priority = 10;
-              probe = { method = "tcp"; port = 22; };
-            }];
+            transports = [
+              {
+                address = nodes.peer.networking.primaryIPAddress;
+                priority = 10;
+                probe = {
+                  method = "tcp";
+                  port = 22;
+                };
+              }
+            ];
           };
         };
       };

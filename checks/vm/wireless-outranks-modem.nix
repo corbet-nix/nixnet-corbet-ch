@@ -30,16 +30,27 @@ let
   keaSubnet = vlan: {
     id = vlan;
     subnet = "192.168.${toString vlan}.0/24";
-    pools = [{ pool = "192.168.${toString vlan}.100 - 192.168.${toString vlan}.150"; }];
-    option-data = [{ name = "routers"; data = "192.168.${toString vlan}.1"; }];
+    pools = [ { pool = "192.168.${toString vlan}.100 - 192.168.${toString vlan}.150"; } ];
+    option-data = [
+      {
+        name = "routers";
+        data = "192.168.${toString vlan}.1";
+      }
+    ];
   };
 
   # NetworkManager owns both uplinks, so the test driver's own static addressing on them is
   # cleared: two configurators on one interface is a fight with no winner and no error message.
   # Same `mkForce` nixpkgs' own NetworkManager tests use.
   client = { lib, ... }: {
-    virtualisation.vlans = [ 1 2 ];
-    networking.interfaces = lib.mkForce { eth1 = { }; eth2 = { }; };
+    virtualisation.vlans = [
+      1
+      2
+    ];
+    networking.interfaces = lib.mkForce {
+      eth1 = { };
+      eth2 = { };
+    };
     networking.networkmanager = {
       enable = true;
       # eth0 is the test VM's own QEMU user-mode NIC, and NetworkManager will happily DHCP a THIRD
@@ -55,10 +66,28 @@ in
   behaviours = [ "RADIO-2" ];
   requiresModules = [ "wireless.nix" ];
   requiresOptions = [
-    [ "nixnet" "wireless" "enable" ]
-    [ "nixnet" "wireless" "radios" "priority" ]
-    [ "nixnet" "wireless" "metricBase" ]
-    [ "nixnet" "interfaces" "addressing" "v4" ]
+    [
+      "nixnet"
+      "wireless"
+      "enable"
+    ]
+    [
+      "nixnet"
+      "wireless"
+      "radios"
+      "priority"
+    ]
+    [
+      "nixnet"
+      "wireless"
+      "metricBase"
+    ]
+    [
+      "nixnet"
+      "interfaces"
+      "addressing"
+      "v4"
+    ]
   ];
 
   test = { modules, baseline }: {
@@ -67,44 +96,91 @@ in
     nodes = {
       router = { lib, ... }: {
         imports = [ baseline ];
-        virtualisation.vlans = [ 1 2 ];
+        virtualisation.vlans = [
+          1
+          2
+        ];
         networking.interfaces = {
-          eth1.ipv4.addresses = lib.mkForce [{ address = "192.168.1.1"; prefixLength = 24; }];
-          eth2.ipv4.addresses = lib.mkForce [{ address = "192.168.2.1"; prefixLength = 24; }];
+          eth1.ipv4.addresses = lib.mkForce [
+            {
+              address = "192.168.1.1";
+              prefixLength = 24;
+            }
+          ];
+          eth2.ipv4.addresses = lib.mkForce [
+            {
+              address = "192.168.2.1";
+              prefixLength = 24;
+            }
+          ];
         };
         services.kea.dhcp4 = {
           enable = true;
           settings = {
-            interfaces-config.interfaces = [ "eth1" "eth2" ];
-            lease-database = { type = "memfile"; persist = false; };
+            interfaces-config.interfaces = [
+              "eth1"
+              "eth2"
+            ];
+            lease-database = {
+              type = "memfile";
+              persist = false;
+            };
             valid-lifetime = 600;
-            subnet4 = [ (keaSubnet 1) (keaSubnet 2) ];
+            subnet4 = [
+              (keaSubnet 1)
+              (keaSubnet 2)
+            ];
           };
         };
       };
 
       laptop = { ... }: {
-        imports = [ modules.core modules.wireless baseline client ];
+        imports = [
+          modules.core
+          modules.wireless
+          baseline
+          client
+        ];
 
         nixnet.interfaces = {
-          eth1.addressing = { v4 = "dhcp"; v6 = "none"; };
-          eth2.addressing = { v4 = "dhcp"; v6 = "none"; };
+          eth1.addressing = {
+            v4 = "dhcp";
+            v6 = "none";
+          };
+          eth2.addressing = {
+            v4 = "dhcp";
+            v6 = "none";
+          };
         };
 
         nixnet.wireless = {
           enable = true;
           radios = {
-            wifi0 = { interface = "eth1"; kind = "wifi"; priority = 10; };
-            modem = { interface = "eth2"; kind = "wwan"; priority = 50; };
+            wifi0 = {
+              interface = "eth1";
+              kind = "wifi";
+              priority = 10;
+            };
+            modem = {
+              interface = "eth2";
+              kind = "wwan";
+              priority = 50;
+            };
           };
           # Not this test's subject, and pinned so nothing gets powered down mid-measurement.
-          powerPolicy = { onBattery = "all"; onAc = "all"; };
+          powerPolicy = {
+            onBattery = "all";
+            onAc = "all";
+          };
         };
       };
 
       # The same machine, minus the declaration.
       control = { ... }: {
-        imports = [ baseline client ];
+        imports = [
+          baseline
+          client
+        ];
       };
     };
 

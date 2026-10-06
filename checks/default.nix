@@ -22,7 +22,14 @@
 # not exist yet (the firewall fold-in) and must be able to say "modules/
 # firewall.nix does not exist" instead of aborting evaluation of every other
 # check on a missing import.
-{ pkgs, nixpkgs, nixnetModule, meshGatewayModule, overlayModule, moduleDir }:
+{
+  pkgs,
+  nixpkgs,
+  nixnetModule,
+  meshGatewayModule,
+  overlayModule,
+  moduleDir,
+}:
 
 let
   lib = pkgs.lib;
@@ -30,11 +37,15 @@ let
   # The minimal-but-complete NixOS baseline every evaluation below needs.
   baseline = {
     boot.loader.grub.enable = false;
-    fileSystems."/" = { device = "none"; fsType = "tmpfs"; };
+    fileSystems."/" = {
+      device = "none";
+      fsType = "tmpfs";
+    };
     system.stateVersion = "25.05";
   };
 
-  evalModules = mods:
+  evalModules =
+    mods:
     (import (nixpkgs + "/nixos/lib/eval-config.nix") {
       system = "x86_64-linux";
       modules = mods ++ [ baseline ];
@@ -43,18 +54,24 @@ let
   # Evaluate nixnet (always enabled, one minimal peer so
   # systemd.services.nixnetd actually renders) plus whatever `extraConfig`
   # a test needs, against a minimal-but-complete NixOS configuration.
-  evalFor = extraConfig:
+  evalFor =
+    extraConfig:
     evalModules [
       nixnetModule
       {
         nixnet.enable = true;
         nixnet.peers.example = {
           hostnames = [ "example" ];
-          transports = [{
-            address = "192.0.2.10";
-            priority = 10;
-            probe = { method = "tcp"; port = 22; };
-          }];
+          transports = [
+            {
+              address = "192.0.2.10";
+              priority = 10;
+              probe = {
+                method = "tcp";
+                port = 22;
+              };
+            }
+          ];
         };
       }
       extraConfig
@@ -104,24 +121,29 @@ let
   };
 
   results = [
-    (check "svc-proxy/internal-only-is-a-named-http-route"
-      (svcProxyFixture.httpNames == [ "internal-only" "nb-only" "public-only" ])
-      "httpNames: ${builtins.toJSON svcProxyFixture.httpNames}")
+    (check "svc-proxy/internal-only-is-a-named-http-route" (
+      svcProxyFixture.httpNames == [
+        "internal-only"
+        "nb-only"
+        "public-only"
+      ]
+    ) "httpNames: ${builtins.toJSON svcProxyFixture.httpNames}")
 
-    (check "svc-proxy/internal-only-nginx-preserves-host-and-backend"
-      (lib.hasInfix "server_name internal-only.example.test" svcProxyFixture.nginxConf
-        && lib.hasInfix "proxy_pass http://10.42.64.81:8080" svcProxyFixture.nginxConf
-        && lib.hasInfix "proxy_set_header Host $host" svcProxyFixture.nginxConf)
-      "internal-only nginx route is incomplete")
+    (check "svc-proxy/internal-only-nginx-preserves-host-and-backend" (
+      lib.hasInfix "server_name internal-only.example.test" svcProxyFixture.nginxConf
+      && lib.hasInfix "proxy_pass http://10.42.64.81:8080" svcProxyFixture.nginxConf
+      && lib.hasInfix "proxy_set_header Host $host" svcProxyFixture.nginxConf
+    ) "internal-only nginx route is incomplete")
 
     (check "svc-proxy/internal-only-coredns-points-at-proxy"
       (lib.hasInfix "10.42.64.95 internal-only.example.test" svcProxyFixture.corednsConfig)
-      "internal-only CoreDNS answer does not point at the split-horizon proxy")
+      "internal-only CoreDNS answer does not point at the split-horizon proxy"
+    )
 
-    (check "svc-proxy/unexposed-http-stays-absent"
-      (!(lib.hasInfix "hidden.example.test" svcProxyFixture.nginxConf)
-        && !(lib.hasInfix "hidden.example.test" svcProxyFixture.corednsConfig))
-      "an entry with internal/public/nb all false leaked into a named route")
+    (check "svc-proxy/unexposed-http-stays-absent" (
+      !(lib.hasInfix "hidden.example.test" svcProxyFixture.nginxConf)
+      && !(lib.hasInfix "hidden.example.test" svcProxyFixture.corednsConfig)
+    ) "an entry with internal/public/nb all false leaked into a named route")
 
     # THE regression this file exists for. Pre-fix, `DynamicUser = true`
     # sat here and nixnetd's boot-time-seeded hostsFile could never be
@@ -133,29 +155,29 @@ let
     # User/Group instead. This check fails against the pre-fix module and
     # passes against the post-fix one -- verified both ways while writing
     # it, not just asserted after the fact.
-    (check "nixnetd-fixed-user/no-dynamic-user"
-      (!(nixnetdService ? DynamicUser) || nixnetdService.DynamicUser != true)
-      "serviceConfig.DynamicUser: ${builtins.toJSON (nixnetdService.DynamicUser or null)}")
+    (check "nixnetd-fixed-user/no-dynamic-user" (
+      !(nixnetdService ? DynamicUser) || nixnetdService.DynamicUser != true
+    ) "serviceConfig.DynamicUser: ${builtins.toJSON (nixnetdService.DynamicUser or null)}")
 
-    (check "nixnetd-fixed-user/runs-as-nixnetd-user"
-      ((nixnetdService.User or null) == "nixnetd")
-      "serviceConfig.User: ${builtins.toJSON (nixnetdService.User or null)}")
+    (check "nixnetd-fixed-user/runs-as-nixnetd-user" (
+      (nixnetdService.User or null) == "nixnetd"
+    ) "serviceConfig.User: ${builtins.toJSON (nixnetdService.User or null)}")
 
-    (check "nixnetd-fixed-user/runs-as-nixnetd-group"
-      ((nixnetdService.Group or null) == "nixnetd")
-      "serviceConfig.Group: ${builtins.toJSON (nixnetdService.Group or null)}")
+    (check "nixnetd-fixed-user/runs-as-nixnetd-group" (
+      (nixnetdService.Group or null) == "nixnetd"
+    ) "serviceConfig.Group: ${builtins.toJSON (nixnetdService.Group or null)}")
 
-    (check "nixnetd-fixed-user/user-declared"
-      (cfg.users.users ? nixnetd)
-      "users.users keys: ${builtins.toJSON (builtins.attrNames cfg.users.users)}")
+    (check "nixnetd-fixed-user/user-declared" (
+      cfg.users.users ? nixnetd
+    ) "users.users keys: ${builtins.toJSON (builtins.attrNames cfg.users.users)}")
 
-    (check "nixnetd-fixed-user/group-declared"
-      (cfg.users.groups ? nixnetd)
-      "users.groups keys: ${builtins.toJSON (builtins.attrNames cfg.users.groups)}")
+    (check "nixnetd-fixed-user/group-declared" (
+      cfg.users.groups ? nixnetd
+    ) "users.groups keys: ${builtins.toJSON (builtins.attrNames cfg.users.groups)}")
 
-    (check "nixnetd/state-directory-preserves-nested-path"
-      ((nixnetdService.StateDirectory or null) == "nixnet/nested-state")
-      "serviceConfig.StateDirectory: ${builtins.toJSON (nixnetdService.StateDirectory or null)}")
+    (check "nixnetd/state-directory-preserves-nested-path" (
+      (nixnetdService.StateDirectory or null) == "nixnet/nested-state"
+    ) "serviceConfig.StateDirectory: ${builtins.toJSON (nixnetdService.StateDirectory or null)}")
 
   ];
 
@@ -212,11 +234,13 @@ let
     # mount unit.
     (check "mesh-gateway/unseal-orders-after-age-key-mount"
       (lib.elem mgAgeKey (lib.toList (mgUnseal.unitConfig.RequiresMountsFor or [ ])))
-      "unitConfig.RequiresMountsFor: ${builtins.toJSON (mgUnseal.unitConfig.RequiresMountsFor or null)}")
+      "unitConfig.RequiresMountsFor: ${builtins.toJSON (mgUnseal.unitConfig.RequiresMountsFor or null)}"
+    )
 
     (check "mesh-gateway/unseal-orders-after-secret-mount"
       (lib.elem mgSetupKey (lib.toList (mgUnseal.unitConfig.RequiresMountsFor or [ ])))
-      "unitConfig.RequiresMountsFor: ${builtins.toJSON (mgUnseal.unitConfig.RequiresMountsFor or null)}")
+      "unitConfig.RequiresMountsFor: ${builtins.toJSON (mgUnseal.unitConfig.RequiresMountsFor or null)}"
+    )
 
     # Defence in depth: a transient unreadable secret must retry, not
     # latch. Type=oneshot rejects Restart=always/on-success, so on-failure
@@ -226,20 +250,38 @@ let
     # store path drops its string context, so letting one through would make
     # this unit's derivation reference it without declaring the dependency.
     (check "mesh-gateway/unseal-excludes-store-paths"
-      (!(lib.any
-        (lib.hasPrefix builtins.storeDir)
-        (lib.toList (mgCfg.systemd.services.nixnet-mesh-gateway-apitoken-unseal.unitConfig.RequiresMountsFor or [ ]))))
-      "apitoken unseal RequiresMountsFor: ${builtins.toJSON (mgCfg.systemd.services.nixnet-mesh-gateway-apitoken-unseal.unitConfig.RequiresMountsFor or null)}")
+      (
+        !(lib.any (lib.hasPrefix builtins.storeDir) (
+          lib.toList (
+            mgCfg.systemd.services.nixnet-mesh-gateway-apitoken-unseal.unitConfig.RequiresMountsFor or [ ]
+          )
+        ))
+      )
+      "apitoken unseal RequiresMountsFor: ${
+        builtins.toJSON (
+          mgCfg.systemd.services.nixnet-mesh-gateway-apitoken-unseal.unitConfig.RequiresMountsFor or null
+        )
+      }"
+    )
 
     # ...and the age key must still survive that filter on the very same unit,
     # so "exclude store paths" can never degrade into "exclude everything".
     (check "mesh-gateway/unseal-keeps-age-key-alongside-store-secret"
-      (lib.elem mgAgeKey (lib.toList (mgCfg.systemd.services.nixnet-mesh-gateway-apitoken-unseal.unitConfig.RequiresMountsFor or [ ])))
-      "apitoken unseal RequiresMountsFor: ${builtins.toJSON (mgCfg.systemd.services.nixnet-mesh-gateway-apitoken-unseal.unitConfig.RequiresMountsFor or null)}")
+      (lib.elem mgAgeKey (
+        lib.toList (
+          mgCfg.systemd.services.nixnet-mesh-gateway-apitoken-unseal.unitConfig.RequiresMountsFor or [ ]
+        )
+      ))
+      "apitoken unseal RequiresMountsFor: ${
+        builtins.toJSON (
+          mgCfg.systemd.services.nixnet-mesh-gateway-apitoken-unseal.unitConfig.RequiresMountsFor or null
+        )
+      }"
+    )
 
-    (check "mesh-gateway/unseal-retries-on-failure"
-      ((mgUnseal.serviceConfig.Restart or null) == "on-failure")
-      "serviceConfig.Restart: ${builtins.toJSON (mgUnseal.serviceConfig.Restart or null)}")
+    (check "mesh-gateway/unseal-retries-on-failure" (
+      (mgUnseal.serviceConfig.Restart or null) == "on-failure"
+    ) "serviceConfig.Restart: ${builtins.toJSON (mgUnseal.serviceConfig.Restart or null)}")
 
     # The dependency-strength half of the same incident: with `requires`,
     # a failed unseal CANCELS the gateway's start job and nothing ever
@@ -247,17 +289,17 @@ let
     # two checks are a matched pair -- the ordering edge must SURVIVE
     # while the hard requirement must be GONE. Dropping both would
     # "pass" the second check while silently making startup racy.
-    (check "mesh-gateway/does-not-hard-require-unseals"
-      (!(lib.any (u: lib.elem u (mgGateway.requires or [ ])) mgUnsealUnits))
-      "requires: ${builtins.toJSON (mgGateway.requires or null)}")
+    (check "mesh-gateway/does-not-hard-require-unseals" (
+      !(lib.any (u: lib.elem u (mgGateway.requires or [ ])) mgUnsealUnits)
+    ) "requires: ${builtins.toJSON (mgGateway.requires or null)}")
 
-    (check "mesh-gateway/still-orders-after-unseals"
-      (lib.all (u: lib.elem u (mgGateway.after or [ ])) mgUnsealUnits)
-      "after: ${builtins.toJSON (mgGateway.after or null)}")
+    (check "mesh-gateway/still-orders-after-unseals" (lib.all (
+      u: lib.elem u (mgGateway.after or [ ])
+    ) mgUnsealUnits) "after: ${builtins.toJSON (mgGateway.after or null)}")
 
-    (check "mesh-gateway/still-wants-unseals"
-      (lib.all (u: lib.elem u (mgGateway.wants or [ ])) mgUnsealUnits)
-      "wants: ${builtins.toJSON (mgGateway.wants or null)}")
+    (check "mesh-gateway/still-wants-unseals" (lib.all (
+      u: lib.elem u (mgGateway.wants or [ ])
+    ) mgUnsealUnits) "wants: ${builtins.toJSON (mgGateway.wants or null)}")
   ];
 
   # ---------------------------------------------------------------------
@@ -284,9 +326,18 @@ let
         # Dual-stack on purpose: a v4-only fixture cannot catch a v6 rule
         # landing in a chain no v6 packet can reach, which is the exact
         # mistake the per-family split exists to prevent.
-        advertiseRoutes = [ "192.0.2.0/24" "2001:db8:42::/64" ];
-        confineExternalRanges = [ "198.51.100.192/26" "2001:db8:ff::/64" ];
-        confineExternalAllow = [ "192.0.2.6" "2001:db8:42::6" ];
+        advertiseRoutes = [
+          "192.0.2.0/24"
+          "2001:db8:42::/64"
+        ];
+        confineExternalRanges = [
+          "198.51.100.192/26"
+          "2001:db8:ff::/64"
+        ];
+        confineExternalAllow = [
+          "192.0.2.6"
+          "2001:db8:42::6"
+        ];
       };
       nixnet.netbirdAccessModel = {
         enable = true;
@@ -300,11 +351,13 @@ let
         credentialsFile = "/run/secrets/cloudflared-credentials.json";
         edgeIpVersion = "6";
         transportProtocol = "http2";
-        ingress = [{
-          hostname = "app.example.com";
-          path = "^/hook$";
-          service = "http://127.0.0.1:8080";
-        }];
+        ingress = [
+          {
+            hostname = "app.example.com";
+            path = "^/hook$";
+            service = "http://127.0.0.1:8080";
+          }
+        ];
         dnsReconcile = {
           enable = true;
           apiTokenFile = "/run/secrets/cloudflare-api-token";
@@ -334,63 +387,72 @@ let
     # module. What must be absent is anything nixnet put there -- its chain
     # name, and the overlay interface its masquerade named.
     (check "overlay/contributes-no-firewall-extraCommands"
-      (!(lib.hasInfix "NIXNET-EXT-CONFINE" overlayCfg.networking.firewall.extraCommands)
-        && !(lib.hasInfix "wt0" overlayCfg.networking.firewall.extraCommands))
-      "networking.firewall.extraCommands: ${builtins.toJSON overlayCfg.networking.firewall.extraCommands}")
+      (
+        !(lib.hasInfix "NIXNET-EXT-CONFINE" overlayCfg.networking.firewall.extraCommands)
+        && !(lib.hasInfix "wt0" overlayCfg.networking.firewall.extraCommands)
+      )
+      "networking.firewall.extraCommands: ${builtins.toJSON overlayCfg.networking.firewall.extraCommands}"
+    )
 
     (check "overlay/contributes-no-firewall-extraStopCommands"
-      (!(lib.hasInfix "NIXNET-EXT-CONFINE" overlayCfg.networking.firewall.extraStopCommands)
-        && !(lib.hasInfix "wt0" overlayCfg.networking.firewall.extraStopCommands))
-      "networking.firewall.extraStopCommands: ${builtins.toJSON overlayCfg.networking.firewall.extraStopCommands}")
+      (
+        !(lib.hasInfix "NIXNET-EXT-CONFINE" overlayCfg.networking.firewall.extraStopCommands)
+        && !(lib.hasInfix "wt0" overlayCfg.networking.firewall.extraStopCommands)
+      )
+      "networking.firewall.extraStopCommands: ${builtins.toJSON overlayCfg.networking.firewall.extraStopCommands}"
+    )
 
-    (check "overlay/owns-its-own-table"
-      (lib.hasInfix "table inet nixnet-overlay {" overlayRules)
-      "rendered ruleset:\n${overlayRules}")
+    (check "overlay/owns-its-own-table" (lib.hasInfix "table inet nixnet-overlay {" overlayRules)
+      "rendered ruleset:\n${overlayRules}"
+    )
 
     # Family separation, both directions. A v4 source range must jump to the
     # v4 chain and a v6 source range to the v6 chain -- crossing them yields
     # rules that read as coverage but can never match a packet.
     (check "overlay/v4-source-jumps-to-v4-chain"
       (lib.hasInfix "ip saddr 198.51.100.192/26 jump ext-confine-v4" overlayRules)
-      "rendered ruleset:\n${overlayRules}")
+      "rendered ruleset:\n${overlayRules}"
+    )
 
     (check "overlay/v6-source-jumps-to-v6-chain"
       (lib.hasInfix "ip6 saddr 2001:db8:ff::/64 jump ext-confine-v6" overlayRules)
-      "rendered ruleset:\n${overlayRules}")
+      "rendered ruleset:\n${overlayRules}"
+    )
 
-    (check "overlay/v6-route-dropped-in-the-v6-chain-only"
-      (let
+    (check "overlay/v6-route-dropped-in-the-v6-chain-only" (
+      let
         v6ChainBody = lib.last (lib.splitString "chain ext-confine-v6 {" overlayRules);
         v4ChainBody = lib.head (lib.splitString "chain ext-confine-v6 {" overlayRules);
       in
       lib.hasInfix "ip6 daddr 2001:db8:42::/64 drop" v6ChainBody
-      && !(lib.hasInfix "ip6 daddr" v4ChainBody))
-      "rendered ruleset:\n${overlayRules}")
+      && !(lib.hasInfix "ip6 daddr" v4ChainBody)
+    ) "rendered ruleset:\n${overlayRules}")
 
     # The confinement has to run ahead of any filter-priority chain, or
     # NetBird's own dynamic accept could be evaluated first.
     (check "overlay/confinement-hooks-prerouting-at-raw-priority"
       (lib.hasInfix "type filter hook prerouting priority raw;" overlayRules)
-      "rendered ruleset:\n${overlayRules}")
+      "rendered ruleset:\n${overlayRules}"
+    )
 
     # Masquerade is v4-only by design: NATing an advertised v6 prefix would
     # destroy the end-to-end addressing that is the reason to advertise it.
-    (check "overlay/masquerades-v4-only"
-      (lib.hasInfix "ip saddr 192.0.2.0/24 oifname \"wt0\" masquerade" overlayRules
-        && !(lib.hasInfix "ip6 saddr 2001:db8:42::/64 oifname \"wt0\" masquerade" overlayRules))
-      "rendered ruleset:\n${overlayRules}")
+    (check "overlay/masquerades-v4-only" (
+      lib.hasInfix "ip saddr 192.0.2.0/24 oifname \"wt0\" masquerade" overlayRules
+      && !(lib.hasInfix "ip6 saddr 2001:db8:42::/64 oifname \"wt0\" masquerade" overlayRules)
+    ) "rendered ruleset:\n${overlayRules}")
 
     # v6 forwarding must not be enabled unless a v6 prefix is actually
     # advertised -- turning on a forwarding plane this module writes no rules
     # for is strictly worse than leaving it off.
-    (check "overlay/v6-forwarding-follows-a-v6-route"
-      ((overlayCfg.boot.kernel.sysctl."net.ipv6.conf.all.forwarding" or null) == 1)
-      "sysctl: ${builtins.toJSON overlayCfg.boot.kernel.sysctl}")
+    (check "overlay/v6-forwarding-follows-a-v6-route" (
+      (overlayCfg.boot.kernel.sysctl."net.ipv6.conf.all.forwarding" or null) == 1
+    ) "sysctl: ${builtins.toJSON overlayCfg.boot.kernel.sysctl}")
 
     (check "overlay/unit-survives-a-firewall-restart"
-      (lib.elem "firewall.service"
-        (overlayCfg.systemd.services.nixnet-overlay-firewall.partOf or [ ]))
-      "partOf: ${builtins.toJSON (overlayCfg.systemd.services.nixnet-overlay-firewall.partOf or null)}")
+      (lib.elem "firewall.service" (overlayCfg.systemd.services.nixnet-overlay-firewall.partOf or [ ]))
+      "partOf: ${builtins.toJSON (overlayCfg.systemd.services.nixnet-overlay-firewall.partOf or null)}"
+    )
   ];
 
   # A second evaluation proving the v6 forwarding sysctl is NOT set when only
@@ -423,13 +485,13 @@ let
   ];
 
   overlayV4OnlyResults = [
-    (check "overlay/v4-only-does-not-enable-v6-forwarding"
-      (!(overlayV4OnlyCfg.boot.kernel.sysctl ? "net.ipv6.conf.all.forwarding"))
-      "sysctl: ${builtins.toJSON overlayV4OnlyCfg.boot.kernel.sysctl}")
+    (check "overlay/v4-only-does-not-enable-v6-forwarding" (
+      !(overlayV4OnlyCfg.boot.kernel.sysctl ? "net.ipv6.conf.all.forwarding")
+    ) "sysctl: ${builtins.toJSON overlayV4OnlyCfg.boot.kernel.sysctl}")
 
-    (check "overlay/v4-only-renders-no-v6-chain"
-      (!(lib.hasInfix "ext-confine-v6" overlayV4OnlyCfg.nixnet.overlay.ruleset))
-      "rendered ruleset:\n${overlayV4OnlyCfg.nixnet.overlay.ruleset}")
+    (check "overlay/v4-only-renders-no-v6-chain" (
+      !(lib.hasInfix "ext-confine-v6" overlayV4OnlyCfg.nixnet.overlay.ruleset)
+    ) "rendered ruleset:\n${overlayV4OnlyCfg.nixnet.overlay.ruleset}")
   ];
 
   # The access-model is exported as a standalone NixOS module. Its optional
@@ -437,31 +499,39 @@ let
   # importing the sibling module, while still supplying the shared default
   # when both are present.
   accessModelResults = [
-    (check "netbird-access-model/imports-standalone"
-      (!(overlayCfg.nixnet ? netbirdGroupReconcile)
-        && overlayCfg.nixnet.netbirdAccessModel.internalGroup == "internal")
-      "standalone module unexpectedly requires or defines nixnet.netbirdGroupReconcile")
+    (check "netbird-access-model/imports-standalone" (
+      !(overlayCfg.nixnet ? netbirdGroupReconcile)
+      && overlayCfg.nixnet.netbirdAccessModel.internalGroup == "internal"
+    ) "standalone module unexpectedly requires or defines nixnet.netbirdGroupReconcile")
 
-    (check "netbird-access-model/defaults-reconciler-catch-all"
-      (overlayV4OnlyCfg.nixnet.netbirdGroupReconcile.catchAllGroup == "internal")
-      "catchAllGroup: ${builtins.toJSON overlayV4OnlyCfg.nixnet.netbirdGroupReconcile.catchAllGroup}")
+    (check "netbird-access-model/defaults-reconciler-catch-all" (
+      overlayV4OnlyCfg.nixnet.netbirdGroupReconcile.catchAllGroup == "internal"
+    ) "catchAllGroup: ${builtins.toJSON overlayV4OnlyCfg.nixnet.netbirdGroupReconcile.catchAllGroup}")
   ];
 
   ingressTunnelId = "00000000-0000-0000-0000-000000000001";
   ingressTunnel = overlayCfg.services.cloudflared.tunnels.${ingressTunnelId};
   ingressResults = [
-    (check "ingress/uses-native-edge-ip-option"
-      (ingressTunnel.edgeIPVersion == "6")
-      "edgeIPVersion: ${builtins.toJSON ingressTunnel.edgeIPVersion}")
+    (check "ingress/uses-native-edge-ip-option" (
+      ingressTunnel.edgeIPVersion == "6"
+    ) "edgeIPVersion: ${builtins.toJSON ingressTunnel.edgeIPVersion}")
 
-    (check "ingress/uses-native-transport-option"
-      (ingressTunnel.protocol == "http2")
-      "protocol: ${builtins.toJSON ingressTunnel.protocol}")
+    (check "ingress/uses-native-transport-option" (
+      ingressTunnel.protocol == "http2"
+    ) "protocol: ${builtins.toJSON ingressTunnel.protocol}")
 
     (check "ingress/dns-reconciler-waits-for-token-mount"
-      (lib.elem "/run/secrets/cloudflare-api-token"
-        (lib.toList (overlayCfg.systemd.services.nixnet-ingress-dns-reconcile.unitConfig.RequiresMountsFor or [ ])))
-      "RequiresMountsFor: ${builtins.toJSON (overlayCfg.systemd.services.nixnet-ingress-dns-reconcile.unitConfig.RequiresMountsFor or null)}")
+      (lib.elem "/run/secrets/cloudflare-api-token" (
+        lib.toList (
+          overlayCfg.systemd.services.nixnet-ingress-dns-reconcile.unitConfig.RequiresMountsFor or [ ]
+        )
+      ))
+      "RequiresMountsFor: ${
+        builtins.toJSON (
+          overlayCfg.systemd.services.nixnet-ingress-dns-reconcile.unitConfig.RequiresMountsFor or null
+        )
+      }"
+    )
   ];
 
   # Source-text checks for the two assertions, rather than reading the
@@ -484,9 +554,9 @@ let
     # the guard was dead code protecting against something that can no
     # longer happen. Confirms it was actually deleted, not just made
     # unreachable.
-    (check "nixnetd-fixed-user/stale-relocation-assertion-removed"
-      (!(lib.hasInfix "relocated by systemd (DynamicUser=true)" coreSrc))
-      "found the retired assertion's own text still in modules/core.nix")
+    (check "nixnetd-fixed-user/stale-relocation-assertion-removed" (
+      !(lib.hasInfix "relocated by systemd (DynamicUser=true)" coreSrc)
+    ) "found the retired assertion's own text still in modules/core.nix")
 
     # The still-valid assertion (stateDir must live under /var/lib/) must
     # survive the edit -- this fix touches the same `assertions` list, and
@@ -494,7 +564,8 @@ let
     # entry would silently drop a genuinely load-bearing check.
     (check "nixnetd-fixed-user/statedir-location-assertion-survives"
       (lib.hasInfix "live under /var/lib/" coreSrc)
-      "did not find the surviving assertion's text in modules/core.nix")
+      "did not find the surviving assertion's text in modules/core.nix"
+    )
   ];
 
   # ---------------------------------------------------------------------
@@ -525,72 +596,120 @@ let
     system = pkgs.stdenv.hostPlatform.system;
   };
 
-  firewallResults = map
-    (n: check "firewall/${n}" renderCheck.${n} "experiments/render-check.nix: ${n} is false")
-    (builtins.filter (n: n != "ok") (builtins.attrNames renderCheck));
+  firewallResults = map (
+    n: check "firewall/${n}" renderCheck.${n} "experiments/render-check.nix: ${n} is false"
+  ) (builtins.filter (n: n != "ok") (builtins.attrNames renderCheck));
 
   # Exercise each owning module independently on both sides of the Linux 7.2
   # merge. Only the version fact changes in these evaluation-only fixtures;
   # no synthetic kernel is built or booted.
-  kernelModuleResults = lib.concatMap
-    (fixture:
-      lib.concatMap
-        (owner:
-          let
-            kernelCfg = evalModules [
-              owner.module
-              {
-                boot.kernelPackages = pkgs.linuxPackages.extend (_: previous: {
-                  # NixOS applies kernel.override again for patches/features.
-                  # mainline.nix preserves argsOverride through that call;
-                  # derivation-level overrideAttrs would lose the fixture version.
-                  kernel = previous.kernel.override {
-                    argsOverride = {
-                      version = fixture.version;
-                      modDirVersion = fixture.version;
-                    };
-                  };
-                });
-              }
-            ];
-          in [
-            (check "${owner.name}/${fixture.version}/fixture-kernel-version"
-              (kernelCfg.boot.kernelPackages.kernel.version == fixture.version)
-              "fixture resolved to kernel ${kernelCfg.boot.kernelPackages.kernel.version}")
-          ] ++ lib.concatMap
-            (phase:
-              let selected = phase.modules;
-              in [
-                (check "${owner.name}/${fixture.version}/${phase.name}/nfnetlink"
-                  ((lib.elem "nfnetlink" selected) == fixture.standalone)
-                  "unexpected standalone nfnetlink selection: ${builtins.toJSON selected}")
-                (check "${owner.name}/${fixture.version}/${phase.name}/required-modules"
-                  (lib.all (module: lib.elem module selected) owner.required)
-                  "lost a firewall prerequisite: ${builtins.toJSON selected}")
-              ])
+  kernelModuleResults =
+    lib.concatMap
+      (
+        fixture:
+        lib.concatMap
+          (
+            owner:
+            let
+              kernelCfg = evalModules [
+                owner.module
+                {
+                  boot.kernelPackages = pkgs.linuxPackages.extend (
+                    _: previous: {
+                      # NixOS applies kernel.override again for patches/features.
+                      # mainline.nix preserves argsOverride through that call;
+                      # derivation-level overrideAttrs would lose the fixture version.
+                      kernel = previous.kernel.override {
+                        argsOverride = {
+                          version = fixture.version;
+                          modDirVersion = fixture.version;
+                        };
+                      };
+                    }
+                  );
+                }
+              ];
+            in
             [
-              { name = "initrd"; modules = kernelCfg.boot.initrd.kernelModules; }
-              { name = "stage2"; modules = kernelCfg.boot.kernelModules; }
-            ])
-        [
-          {
-            name = "firewall";
-            module = nixnetModule;
-            required = [ "af_packet" "nf_conntrack" "nf_tables" "nft_ct" "nft_limit" ];
-          }
-          {
-            name = "overlay";
-            module = overlayModule;
-            required = [ "af_packet" "nf_conntrack" "nf_tables" "nf_nat" "nft_chain_nat" "nft_masq" "tun" ];
-          }
-        ])
-    [
-      { version = "7.1.9"; standalone = true; }
-      { version = "7.2.4"; standalone = false; }
-    ];
+              (check "${owner.name}/${fixture.version}/fixture-kernel-version" (
+                kernelCfg.boot.kernelPackages.kernel.version == fixture.version
+              ) "fixture resolved to kernel ${kernelCfg.boot.kernelPackages.kernel.version}")
+            ]
+            ++
+              lib.concatMap
+                (
+                  phase:
+                  let
+                    selected = phase.modules;
+                  in
+                  [
+                    (check "${owner.name}/${fixture.version}/${phase.name}/nfnetlink" (
+                      (lib.elem "nfnetlink" selected) == fixture.standalone
+                    ) "unexpected standalone nfnetlink selection: ${builtins.toJSON selected}")
+                    (check "${owner.name}/${fixture.version}/${phase.name}/required-modules" (lib.all (
+                      module: lib.elem module selected
+                    ) owner.required) "lost a firewall prerequisite: ${builtins.toJSON selected}")
+                  ]
+                )
+                [
+                  {
+                    name = "initrd";
+                    modules = kernelCfg.boot.initrd.kernelModules;
+                  }
+                  {
+                    name = "stage2";
+                    modules = kernelCfg.boot.kernelModules;
+                  }
+                ]
+          )
+          [
+            {
+              name = "firewall";
+              module = nixnetModule;
+              required = [
+                "af_packet"
+                "nf_conntrack"
+                "nf_tables"
+                "nft_ct"
+                "nft_limit"
+              ];
+            }
+            {
+              name = "overlay";
+              module = overlayModule;
+              required = [
+                "af_packet"
+                "nf_conntrack"
+                "nf_tables"
+                "nf_nat"
+                "nft_chain_nat"
+                "nft_masq"
+                "tun"
+              ];
+            }
+          ]
+      )
+      [
+        {
+          version = "7.1.9";
+          standalone = true;
+        }
+        {
+          version = "7.2.4";
+          standalone = false;
+        }
+      ];
 
-  allResults = kernelModuleResults ++ results ++ meshGatewayResults ++ overlayResults ++ overlayV4OnlyResults
-    ++ accessModelResults ++ ingressResults ++ sourceResults ++ firewallResults;
+  allResults =
+    kernelModuleResults
+    ++ results
+    ++ meshGatewayResults
+    ++ overlayResults
+    ++ overlayV4OnlyResults
+    ++ accessModelResults
+    ++ ingressResults
+    ++ sourceResults
+    ++ firewallResults;
 
   failed = builtins.filter (r: !r.ok) allResults;
 
@@ -607,19 +726,16 @@ let
   # then reported nothing at all about a machine that may well have been
   # fine. A failing check should cost you that check.
   evalChecks =
-    if failed != [ ]
-    then
+    if failed != [ ] then
       throw ''
         nixnet eval-checks FAILED (${toString (builtins.length failed)}/${toString (builtins.length allResults)}):
         ${report}
       ''
     else
-      pkgs.runCommand "nixnet-eval-checks"
-        { passedCount = toString (builtins.length allResults); }
-        ''
-          echo "all $passedCount nixnet eval checks passed"
-          touch $out
-        '';
+      pkgs.runCommand "nixnet-eval-checks" { passedCount = toString (builtins.length allResults); } ''
+        echo "all $passedCount nixnet eval checks passed"
+        touch $out
+      '';
 
   vm = import ./vm { inherit pkgs nixpkgs moduleDir; };
 in

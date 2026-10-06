@@ -36,7 +36,12 @@
 # NixOS user/group database. It is deliberately not exported as a
 # system-manager module, whose option surface has neither.
 
-{ lib, config, pkgs, ... }:
+{
+  lib,
+  config,
+  pkgs,
+  ...
+}:
 
 with lib;
 
@@ -65,7 +70,8 @@ let
     };
   };
 
-  hostname = if cfg.hostnameOverride != null then cfg.hostnameOverride else config.networking.hostName;
+  hostname =
+    if cfg.hostnameOverride != null then cfg.hostnameOverride else config.networking.hostName;
 
   # One address+health-probe script PER configured peer, values baked in at
   # eval time (mirrors the tailscale-provider example in docs/providers.md's
@@ -80,10 +86,15 @@ let
   # makes the provider portable to hosts whose ambient PATH nixnet does
   # not control: nixnetd's own exec never depends on host PATH, and
   # neither does the script it execs.
-  mkAddressProbe = peerName: peerCfg:
+  mkAddressProbe =
+    peerName: peerCfg:
     pkgs.writeShellApplication {
       name = "nixnet-netbird-address-probe-${peerName}";
-      runtimeInputs = [ pkgs.netbird pkgs.jq pkgs.iproute2 ];
+      runtimeInputs = [
+        pkgs.netbird
+        pkgs.jq
+        pkgs.iproute2
+      ];
       text = ''
         set -euo pipefail
 
@@ -217,9 +228,12 @@ let
   # other half: a bare `${x%:*}` chops at the SCHEME colon when
   # `.management.url` comes back without a port (leaving the literal
   # "https") and inside an IPv6 literal's brackets.
-  stripPort = u:
-    let m = builtins.match "(.*):[0-9]+" u;
-    in if m == null then u else builtins.head m;
+  stripPort =
+    u:
+    let
+      m = builtins.match "(.*):[0-9]+" u;
+    in
+    if m == null then u else builtins.head m;
 
   identityHealthCheckBash = jqBin: expectedUrl: ''
     mgmt_url=$(echo "$status_json" | ${jqBin} -r '.management.url // empty' 2>/dev/null || true)
@@ -240,7 +254,11 @@ let
 
   driftCheckScript = pkgs.writeShellApplication {
     name = "nixnet-netbird-drift-check";
-    runtimeInputs = [ pkgs.netbird pkgs.jq pkgs.iproute2 ];
+    runtimeInputs = [
+      pkgs.netbird
+      pkgs.jq
+      pkgs.iproute2
+    ];
     text = ''
       set -euo pipefail
       trigger_dir="/run/nixnet/reprovision"
@@ -301,7 +319,13 @@ let
 
   reprovisionScript = pkgs.writeShellApplication {
     name = "nixnet-netbird-reprovision";
-    runtimeInputs = [ pkgs.netbird pkgs.jq pkgs.util-linux pkgs.coreutils pkgs.iproute2 ];
+    runtimeInputs = [
+      pkgs.netbird
+      pkgs.jq
+      pkgs.util-linux
+      pkgs.coreutils
+      pkgs.iproute2
+    ];
     text = ''
       set -euo pipefail
 
@@ -504,7 +528,10 @@ in
     };
 
     reprovision = {
-      enable = mkOption { type = types.bool; default = true; };
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+      };
       checkIntervalSec = mkOption {
         type = types.ints.positive;
         default = 60;
@@ -582,19 +609,21 @@ in
     # netbird-provider never touches nixnet.daemon.* and never
     # writes to /run/nixnet/* directly (docs/providers.md's "What a
     # provider MUST do" section).
-    nixnet.peers = mkMerge (mapAttrsToList
-      (peerName: peerCfg: {
-        ${peerName}.transports = [{
-          priority = peerCfg.priority;
-          providerId = "netbird";
-          probe = {
-            method = "exec";
-            port = peerCfg.probe.port;
-            exec = "${mkAddressProbe peerName peerCfg}/bin/nixnet-netbird-address-probe-${peerName}";
-          };
-        }];
-      })
-      cfg.peers);
+    nixnet.peers = mkMerge (
+      mapAttrsToList (peerName: peerCfg: {
+        ${peerName}.transports = [
+          {
+            priority = peerCfg.priority;
+            providerId = "netbird";
+            probe = {
+              method = "exec";
+              port = peerCfg.probe.port;
+              exec = "${mkAddressProbe peerName peerCfg}/bin/nixnet-netbird-address-probe-${peerName}";
+            };
+          }
+        ];
+      }) cfg.peers
+    );
 
     # This unit is owned by core (systemd.services.nixnetd, defined in
     # core.nix) -- adding a SupplementaryGroups entry to it here is NOT
@@ -608,7 +637,9 @@ in
     # `netbird status` needs group-level access to NetBird's control
     # socket. See docs/providers.md's "Deviation: nixnetd
     # SupplementaryGroups" note.
-    systemd.services.nixnetd.serviceConfig.SupplementaryGroups = mkIf config.nixnet.enable [ "netbird" ];
+    systemd.services.nixnetd.serviceConfig.SupplementaryGroups = mkIf config.nixnet.enable [
+      "netbird"
+    ];
 
     systemd.timers.nixnet-netbird-drift-check = mkIf cfg.reprovision.enable {
       description = "Periodic safety-net for nixnet's netbird drift detector";

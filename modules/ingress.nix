@@ -17,30 +17,30 @@
 #
 # Wraps upstream `services.cloudflared` — never reimplements cloudflared's
 # own tunnel/config management.
-{ config, lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 let
   cfg = config.nixnet.ingress;
   q = lib.escapeShellArg;
   ingressHostnames = map (rule: rule.hostname) cfg.ingress;
-  duplicateIngressHostnames =
-    lib.length ingressHostnames != lib.length (lib.unique ingressHostnames);
+  duplicateIngressHostnames = lib.length ingressHostnames != lib.length (lib.unique ingressHostnames);
   reconciledHostnames =
     if cfg.dnsReconcile.enable then
-      lib.filter
-        (hostname:
-          hostname == cfg.dnsReconcile.zone
-          || lib.hasSuffix ".${cfg.dnsReconcile.zone}" hostname)
-        ingressHostnames
+      lib.filter (
+        hostname: hostname == cfg.dnsReconcile.zone || lib.hasSuffix ".${cfg.dnsReconcile.zone}" hostname
+      ) ingressHostnames
     else
       [ ];
   unreconciledHostnames =
-    if cfg.dnsReconcile.enable
-    then lib.subtractLists reconciledHostnames ingressHostnames
-    else [ ];
-  conflictingMgmtHostnames = lib.intersectLists
-    ingressHostnames
-    (lib.attrNames cfg.dnsReconcile.mgmtRecords);
+    if cfg.dnsReconcile.enable then lib.subtractLists reconciledHostnames ingressHostnames else [ ];
+  conflictingMgmtHostnames = lib.intersectLists ingressHostnames (
+    lib.attrNames cfg.dnsReconcile.mgmtRecords
+  );
 in
 {
   options.nixnet.ingress = {
@@ -94,7 +94,11 @@ in
     };
 
     edgeIpVersion = lib.mkOption {
-      type = lib.types.enum [ "4" "6" "auto" ];
+      type = lib.types.enum [
+        "4"
+        "6"
+        "auto"
+      ];
       default = "auto";
       description = ''
         IP version for the Cloudflare edge connection. Set "6" on a host
@@ -104,7 +108,11 @@ in
     };
 
     transportProtocol = lib.mkOption {
-      type = lib.types.enum [ "quic" "http2" "auto" ];
+      type = lib.types.enum [
+        "quic"
+        "http2"
+        "auto"
+      ];
       default = "auto";
       description = ''
         Tunnel transport protocol. "http2" is more compatible across
@@ -137,7 +145,9 @@ in
       mgmtRecords = lib.mkOption {
         type = lib.types.attrsOf lib.types.str;
         default = { };
-        example = { "internal-app.example.com" = "192.0.2.10"; };
+        example = {
+          "internal-app.example.com" = "192.0.2.10";
+        };
         description = ''
           Internal-only hostnames -> their INTERNAL IP, UPSERTed as
           proxied=false A-records. These do NOT go through the tunnel — for
@@ -158,7 +168,8 @@ in
           rule). Give every rule a unique hostname.
         '';
       }
-    ] ++ lib.optionals cfg.dnsReconcile.enable [
+    ]
+    ++ lib.optionals cfg.dnsReconcile.enable [
       {
         assertion = unreconciledHostnames == [ ];
         message = ''
@@ -191,7 +202,10 @@ in
               if rule.path == null then
                 rule.service
               else
-                { service = rule.service; path = rule.path; };
+                {
+                  service = rule.service;
+                  path = rule.path;
+                };
           }) cfg.ingress
         );
       };
@@ -208,9 +222,16 @@ in
       # Bounded run so an unreachable CF API can never wedge the timer.
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
-      path = [ pkgs.curl pkgs.jq pkgs.coreutils ];
+      path = [
+        pkgs.curl
+        pkgs.jq
+        pkgs.coreutils
+      ];
       unitConfig.RequiresMountsFor = [ cfg.dnsReconcile.apiTokenFile ];
-      serviceConfig = { Type = "oneshot"; TimeoutStartSec = 120; };
+      serviceConfig = {
+        Type = "oneshot";
+        TimeoutStartSec = 120;
+      };
       script = ''
         set -u
         CF=https://api.cloudflare.com/client/v4
@@ -264,8 +285,12 @@ in
             fi
           fi
         }
-        for h in ${lib.concatMapStringsSep " " q reconciledHostnames}; do upsert "$h" CNAME "$TUNNEL" true; done
-        ${lib.concatStringsSep "\n        " (lib.mapAttrsToList (host: ip: "upsert ${q host} A ${q ip} false") cfg.dnsReconcile.mgmtRecords)}
+        for h in ${
+          lib.concatMapStringsSep " " q reconciledHostnames
+        }; do upsert "$h" CNAME "$TUNNEL" true; done
+        ${lib.concatStringsSep "\n        " (
+          lib.mapAttrsToList (host: ip: "upsert ${q host} A ${q ip} false") cfg.dnsReconcile.mgmtRecords
+        )}
         echo "nixnet-ingress-dns-reconcile done (rc=$rc)"
         exit $rc
       '';

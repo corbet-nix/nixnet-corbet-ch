@@ -6,10 +6,14 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
   };
 
-  outputs = { self, nixpkgs }:
+  outputs =
+    { self, nixpkgs }:
     let
       lib = nixpkgs.lib;
-      supportedSystems = [ "x86_64-linux" "aarch64-linux" ];
+      supportedSystems = [
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
       forAllSystems = lib.genAttrs supportedSystems;
       pkgsFor = system: import nixpkgs { inherit system; };
     in
@@ -107,7 +111,8 @@
       # VM tests need /dev/kvm to run in reasonable time; without it qemu
       # falls back to emulation rather than failing, so a CI runner
       # without nested virtualisation makes this output slow, not wrong.
-      checks = forAllSystems (system:
+      checks = forAllSystems (
+        system:
         import ./checks {
           pkgs = pkgsFor system;
           nixpkgs = nixpkgs.outPath;
@@ -121,8 +126,9 @@
           # than aborting evaluation of every other check on a missing
           # import.
           moduleDir = ./modules;
-        });
+        }
+      );
 
-      formatter = forAllSystems (system: (pkgsFor system).nixpkgs-fmt);
+      formatter = forAllSystems (system: (pkgsFor system).nixfmt-rfc-style);
     };
 }

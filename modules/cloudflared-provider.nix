@@ -27,13 +27,24 @@
 # TUNNEL_EDGE_IP_VERSION/TUNNEL_TRANSPORT_PROTOCOL) so the watchdog
 # always knows where to probe, rather than reading cloudflared's own
 # random default port off the network at runtime.
-{ config, lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   cfg = config.nixnet.cloudflared;
 
   driftCheckScript = pkgs.writeShellApplication {
     name = "nixnet-cloudflared-drift-check";
-    runtimeInputs = [ pkgs.curl pkgs.jq pkgs.systemd pkgs.coreutils pkgs.gawk ];
+    runtimeInputs = [
+      pkgs.curl
+      pkgs.jq
+      pkgs.systemd
+      pkgs.coreutils
+      pkgs.gawk
+    ];
     text = ''
       set -euo pipefail
 

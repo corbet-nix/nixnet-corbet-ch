@@ -34,13 +34,27 @@ in
   behaviours = [ "RADIO-6" ];
   requiresModules = [ "wireless.nix" ];
   requiresOptions = [
-    [ "nixnet" "wireless" "enable" ]
-    [ "nixnet" "wireless" "backend" ]
+    [
+      "nixnet"
+      "wireless"
+      "enable"
+    ]
+    [
+      "nixnet"
+      "wireless"
+      "backend"
+    ]
   ];
 
-  refusals = { modules, evalBaseline }:
+  refusals =
+    { modules, evalBaseline }:
     let
-      wifiFact = { addressing = { v4 = "dhcp"; v6 = "slaac"; }; };
+      wifiFact = {
+        addressing = {
+          v4 = "dhcp";
+          v6 = "slaac";
+        };
+      };
 
       host = extra: [
         modules.core
@@ -49,7 +63,11 @@ in
           nixnet.interfaces.wlan0 = wifiFact;
           nixnet.wireless = {
             enable = true;
-            radios.wifi0 = { interface = "wlan0"; kind = "wifi"; priority = 10; };
+            radios.wifi0 = {
+              interface = "wlan0";
+              kind = "wifi";
+              priority = 10;
+            };
           };
         }
         extra
@@ -85,7 +103,11 @@ in
           # satisfied for free, and the assertion is there for the backend where it is not.
           networking.modemmanager.enable = lib.mkForce false;
           nixnet.interfaces.wwan0 = wifiFact;
-          nixnet.wireless.radios.modem = { interface = "wwan0"; kind = "wwan"; priority = 50; };
+          nixnet.wireless.radios.modem = {
+            interface = "wwan0";
+            kind = "wwan";
+            priority = 50;
+          };
         };
         expect = "Nothing on this host enables ModemManager";
       }

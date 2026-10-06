@@ -36,13 +36,34 @@ let
 in
 {
   name = "wireguard-transit";
-  behaviours = [ "WG-1" "WG-2" ];
+  behaviours = [
+    "WG-1"
+    "WG-2"
+  ];
   requiresModules = [ "wireguard.nix" ];
   requiresOptions = [
-    [ "nixnet" "wireguard" "enable" ]
-    [ "nixnet" "wireguard" "privateKeyFile" ]
-    [ "nixnet" "wireguard" "forwarding" "enable" ]
-    [ "nixnet" "firewall" "forward" "trustedInterfacePairs" ]
+    [
+      "nixnet"
+      "wireguard"
+      "enable"
+    ]
+    [
+      "nixnet"
+      "wireguard"
+      "privateKeyFile"
+    ]
+    [
+      "nixnet"
+      "wireguard"
+      "forwarding"
+      "enable"
+    ]
+    [
+      "nixnet"
+      "firewall"
+      "forward"
+      "trustedInterfacePairs"
+    ]
   ];
 
   test = { modules, baseline }: {
@@ -50,9 +71,16 @@ in
 
     nodes = {
       hub = { ... }: {
-        imports = [ modules.wireguard baseline (keyUnit hub) ];
+        imports = [
+          modules.wireguard
+          baseline
+          (keyUnit hub)
+        ];
         virtualisation.vlans = [ 1 ];
-        nixnet.interfaces.eth1.addressing = { v4 = "static"; v6 = "none"; };
+        nixnet.interfaces.eth1.addressing = {
+          v4 = "static";
+          v6 = "none";
+        };
         nixnet.firewall = {
           enable = true;
           management.interfaces = [ "eth1" ];
@@ -61,7 +89,10 @@ in
         nixnet.wireguard = {
           enable = true;
           interface = "wg-test";
-          addresses = [ "10.254.42.1/24" "fd42:254:42::1/64" ];
+          addresses = [
+            "10.254.42.1/24"
+            "fd42:254:42::1/64"
+          ];
           privateKeyFile = "/run/test-wireguard/private-key";
           secretUnits = [ "test-wireguard-key.service" ];
           listenPort = 51821;
@@ -70,48 +101,74 @@ in
           peers = {
             left = {
               publicKey = left.public;
-              allowedIPs = [ "10.254.42.6/32" "fd42:254:42::6/128" ];
+              allowedIPs = [
+                "10.254.42.6/32"
+                "fd42:254:42::6/128"
+              ];
             };
             right = {
               publicKey = right.public;
-              allowedIPs = [ "10.254.42.48/32" "fd42:254:42::48/128" ];
+              allowedIPs = [
+                "10.254.42.48/32"
+                "fd42:254:42::48/128"
+              ];
             };
           };
         };
       };
 
       left = { ... }: {
-        imports = [ modules.wireguard baseline (keyUnit left) ];
+        imports = [
+          modules.wireguard
+          baseline
+          (keyUnit left)
+        ];
         virtualisation.vlans = [ 1 ];
         nixnet.wireguard = {
           enable = true;
           interface = "wg-test";
-          addresses = [ "10.254.42.6/24" "fd42:254:42::6/64" ];
+          addresses = [
+            "10.254.42.6/24"
+            "fd42:254:42::6/64"
+          ];
           privateKeyFile = "/run/test-wireguard/private-key";
           secretUnits = [ "test-wireguard-key.service" ];
           peers.hub = {
             publicKey = hub.public;
             endpoint = "hub:51821";
             persistentKeepalive = 5;
-            allowedIPs = [ "10.254.42.0/24" "fd42:254:42::/64" ];
+            allowedIPs = [
+              "10.254.42.0/24"
+              "fd42:254:42::/64"
+            ];
           };
         };
       };
 
       right = { ... }: {
-        imports = [ modules.wireguard baseline (keyUnit right) ];
+        imports = [
+          modules.wireguard
+          baseline
+          (keyUnit right)
+        ];
         virtualisation.vlans = [ 1 ];
         nixnet.wireguard = {
           enable = true;
           interface = "wg-test";
-          addresses = [ "10.254.42.48/24" "fd42:254:42::48/64" ];
+          addresses = [
+            "10.254.42.48/24"
+            "fd42:254:42::48/64"
+          ];
           privateKeyFile = "/run/test-wireguard/private-key";
           secretUnits = [ "test-wireguard-key.service" ];
           peers.hub = {
             publicKey = hub.public;
             endpoint = "hub:51821";
             persistentKeepalive = 5;
-            allowedIPs = [ "10.254.42.0/24" "fd42:254:42::/64" ];
+            allowedIPs = [
+              "10.254.42.0/24"
+              "fd42:254:42::/64"
+            ];
           };
         };
       };

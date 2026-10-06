@@ -24,7 +24,13 @@
 # IMPORTED BY core.nix, not standalone: it reads `nixnet.interfaces`, which core declares. One
 # import, one evaluation, one place where "this host is DHCP-addressed" and "this host drops
 # unmatched input" meet.
-{ lib, config, options, pkgs, ... }:
+{
+  lib,
+  config,
+  options,
+  pkgs,
+  ...
+}:
 
 let
   cfg = config.nixnet.firewall;
@@ -47,7 +53,10 @@ let
   # the firewall did, and the workaround was to fetch nftables over a network the firewall is a
   # candidate cause of having lost. lib/tooling.nix owns the per-backend naming, including the
   # backend that has no answer.
-  tooling = tl.resolve { inherit pkgs options; names = cfg.tooling; };
+  tooling = tl.resolve {
+    inherit pkgs options;
+    names = cfg.tooling;
+  };
 
   # This unit deliberately runs before network-pre.target with default dependencies disabled.
   # On a systemd-initrd host the initrd's systemd-modules-load.service survives switch-root, so
@@ -66,11 +75,13 @@ let
     "nf_tables"
     "nft_ct"
     "nft_limit"
-  ] ++ lib.optional
-    # Linux 7.2 folds nfnetlink into netfilter core (d4349ba9872d); it no
-    # longer has a standalone module for the initrd module closure to copy.
-    (lib.versionOlder config.boot.kernelPackages.kernel.version "7.2")
-    "nfnetlink";
+  ]
+  ++
+    lib.optional
+      # Linux 7.2 folds nfnetlink into netfilter core (d4349ba9872d); it no
+      # longer has a standalone module for the initrd module closure to copy.
+      (lib.versionOlder config.boot.kernelPackages.kernel.version "7.2")
+      "nfnetlink";
 
   # ── The facts, read from wherever nixnet already declares them ──────────────────────────────
   #
@@ -81,18 +92,20 @@ let
   # defensive read would only hide a broken import.
   interfaces = config.nixnet.interfaces;
 
-  overlayCfg = config.nixnet.overlay or {
-    enable = false;
-    advertiseRoutes = [ ];
-    confineExternalRanges = [ ];
-    overlayInterface = null;
-    ruleset = "";
-  };
+  overlayCfg =
+    config.nixnet.overlay or {
+      enable = false;
+      advertiseRoutes = [ ];
+      confineExternalRanges = [ ];
+      overlayInterface = null;
+      ruleset = "";
+    };
 
-  groupReconcileCfg = config.nixnet.netbirdGroupReconcile or {
-    bands = [ ];
-    excludeFromCatchAll.forBand = null;
-  };
+  groupReconcileCfg =
+    config.nixnet.netbirdGroupReconcile or {
+      bands = [ ];
+      excludeFromCatchAll.forBand = null;
+    };
 
   # ── DERIVATION 1: DHCP client accepts ───────────────────────────────────────────────────────
   dhcpV4Interfaces = lib.attrNames (lib.filterAttrs (_: i: i.addressing.v4 == "dhcp") interfaces);
@@ -112,22 +125,28 @@ let
   # The band scheme keys off the LAST octet, so the network it lives in has to be a /24. Anything
   # else means the two declarations are not describing the same address space at all.
   networkMatch =
-    if confinement.network == null then null
-    else builtins.match "([0-9]+\\.[0-9]+\\.[0-9]+)\\.0/24" confinement.network;
+    if confinement.network == null then
+      null
+    else
+      builtins.match "([0-9]+\\.[0-9]+\\.[0-9]+)\\.0/24" confinement.network;
   networkBase = if networkMatch == null then null else lib.head networkMatch;
 
   # Defaults to the band already singled out as least-trust: `excludeFromCatchAll.forBand` is the
   # band whose members join ONLY their own group and never the catch-all — i.e. the one the account
   # already treats as external. Naming it a second time here is optional, not required.
   confinedBandName =
-    if confinement.band != null then confinement.band
-    else groupReconcileCfg.excludeFromCatchAll.forBand or null;
+    if confinement.band != null then
+      confinement.band
+    else
+      groupReconcileCfg.excludeFromCatchAll.forBand or null;
 
   confinedBands = lib.filter (b: b.name == confinedBandName) (groupReconcileCfg.bands or [ ]);
 
   derivedConfinementRanges =
-    if !confinementActive || networkBase == null then [ ]
-    else lib.concatMap (b: rs.octetRangeToCidrs networkBase b.min b.max) confinedBands;
+    if !confinementActive || networkBase == null then
+      [ ]
+    else
+      lib.concatMap (b: rs.octetRangeToCidrs networkBase b.min b.max) confinedBands;
 
   # ── DERIVATION 3: the routed overlay path ───────────────────────────────────────────────────
   # A routing peer forwards between the overlay interface and the LAN it advertises. Whether this
@@ -137,12 +156,16 @@ let
 
   routedOverlayForwardLines =
     lib.optionals (cfg.forward.enable && isRoutingPeer && overlayInterface != null)
-      (rs.forwardInterfaceLines overlayInterface
-        "routed overlay path, derived from nixnet.overlay.advertiseRoutes");
+      (
+        rs.forwardInterfaceLines overlayInterface "routed overlay path, derived from nixnet.overlay.advertiseRoutes"
+      );
 
-  trustedForwardLines = lib.optionals cfg.forward.enable (map
-    (pair: "iifname \"${pair.ingress}\" oifname \"${pair.egress}\" accept  # nixnet: authenticated transit")
-    cfg.forward.trustedInterfacePairs);
+  trustedForwardLines = lib.optionals cfg.forward.enable (
+    map (
+      pair:
+      "iifname \"${pair.ingress}\" oifname \"${pair.egress}\" accept  # nixnet: authenticated transit"
+    ) cfg.forward.trustedInterfacePairs
+  );
 
   # ── The other table ─────────────────────────────────────────────────────────────────────────
   #
@@ -151,9 +174,12 @@ let
   # tables hook the same packet path. Its table name is read out of the text it will actually load
   # rather than hardcoded here, so renaming it there cannot silently stop this check from matching.
   overlayTableNames =
-    let lines = lib.splitString "\n" (overlayCfg.ruleset or "");
-    in map (l: lib.elemAt (lib.splitString " " (lib.strings.trim l)) 2)
-      (lib.filter (l: lib.hasPrefix "table inet " (lib.strings.trim l)) lines);
+    let
+      lines = lib.splitString "\n" (overlayCfg.ruleset or "");
+    in
+    map (l: lib.elemAt (lib.splitString " " (lib.strings.trim l)) 2) (
+      lib.filter (l: lib.hasPrefix "table inet " (lib.strings.trim l)) lines
+    );
 
   # ── Interfaces this firewall names ──────────────────────────────────────────────────────────
   # Including the DERIVED one: a rule that names an interface this host never declared fails open
@@ -162,34 +188,44 @@ let
     cfg.management.interfaces
     ++ cfg.trustedInterfaces
     ++ (lib.filter (i: i != null) (map (r: r.interface) (cfg.allow ++ cfg.forward.rules)))
-    ++ lib.concatMap (pair: [ pair.ingress pair.egress ]) cfg.forward.trustedInterfacePairs
+    ++ lib.concatMap (pair: [
+      pair.ingress
+      pair.egress
+    ]) cfg.forward.trustedInterfacePairs
     ++ (lib.optional (routedOverlayForwardLines != [ ]) overlayInterface)
   );
 
   undeclaredInterfaces = lib.filter (n: !(interfaces ? ${n})) namedInterfaces;
-  addressinglessInterfaces = lib.filter
-    (n: (interfaces ? ${n})
-      && (interfaces.${n}.addressing.v4 == null || interfaces.${n}.addressing.v6 == null))
-    namedInterfaces;
+  addressinglessInterfaces = lib.filter (
+    n:
+    (interfaces ? ${n})
+    && (interfaces.${n}.addressing.v4 == null || interfaces.${n}.addressing.v6 == null)
+  ) namedInterfaces;
 
   # ── Rendering ───────────────────────────────────────────────────────────────────────────────
-  indent = n: lines:
-    lib.concatStringsSep "\n"
-      (map (l: if l == "" then "" else "${lib.strings.replicate n " "}${l}") lines);
+  indent =
+    n: lines:
+    lib.concatStringsSep "\n" (
+      map (l: if l == "" then "" else "${lib.strings.replicate n " "}${l}") lines
+    );
 
   # max 0: a title longer than the rule width would otherwise make replicate throw on a negative
   # count — a crash in a comment renderer, which is a silly way to fail a firewall build.
-  section = title: lines:
-    let pad = lib.strings.replicate (lib.max 0 (68 - lib.stringLength title)) "-"; in
-    lib.optionalString (lines != [ ])
-      "\n    # -- ${title} ${pad}\n${indent 4 lines}\n";
+  section =
+    title: lines:
+    let
+      pad = lib.strings.replicate (lib.max 0 (68 - lib.stringLength title)) "-";
+    in
+    lib.optionalString (lines != [ ]) "\n    # -- ${title} ${pad}\n${indent 4 lines}\n";
 
   forwardChain = lib.optionalString cfg.forward.enable ''
 
       chain forward {
         type filter hook forward priority filter; policy drop;
         ct state established,related accept
-    ${indent 4 (routedOverlayForwardLines ++ trustedForwardLines ++ lib.concatMap rs.ruleLines cfg.forward.rules)}
+    ${indent 4 (
+      routedOverlayForwardLines ++ trustedForwardLines ++ lib.concatMap rs.ruleLines cfg.forward.rules
+    )}
       }'';
 
   rulesetText = ''
@@ -210,7 +246,18 @@ let
         type filter hook input priority filter; policy drop;
 
     ${indent 4 rs.preambleLines}
-    ${section "DHCP client — derived from nixnet.interfaces.*.addressing" (rs.dhcpClientLines { v4Interfaces = dhcpV4Interfaces; v6Interfaces = dhcpV6Interfaces; })}${section "management — generated first, not overridable by host rules" (rs.managementLines cfg)}${section "trusted interfaces" (map (i: "iifname \"${i}\" accept  # nixnet: trusted interface") cfg.trustedInterfaces)}${section "silent drops (dropped anyway; kept out of the kernel log)" (rs.silentDropLines cfg.silentDrops)}${section "host rules" (lib.concatMap rs.ruleLines cfg.allow)}  }
+    ${
+      section "DHCP client — derived from nixnet.interfaces.*.addressing" (
+        rs.dhcpClientLines {
+          v4Interfaces = dhcpV4Interfaces;
+          v6Interfaces = dhcpV6Interfaces;
+        }
+      )
+    }${section "management — generated first, not overridable by host rules" (rs.managementLines cfg)}${
+      section "trusted interfaces" (
+        map (i: "iifname \"${i}\" accept  # nixnet: trusted interface") cfg.trustedInterfaces
+      )
+    }${section "silent drops (dropped anyway; kept out of the kernel log)" (rs.silentDropLines cfg.silentDrops)}${section "host rules" (lib.concatMap rs.ruleLines cfg.allow)}  }
     ${forwardChain}
       # No output chain: nixnet does not filter egress. A host that needs it should say so
       # explicitly rather than inherit it as a side effect of enabling a firewall.
@@ -313,43 +360,49 @@ let
   '';
 
   autoRevertFunc =
-    if !cfg.autoRevert.enable then ''
-      nixnet_cancel_revert() { :; }
-      nixnet_arm_revert() { :; }
-      nixnet_ensure_revert() { :; }
-      nixnet_clean_stale_revert() { :; }
-    '' else ''
-      nixnet_cancel_revert() {
-        ${pkgs.systemd}/bin/systemctl stop nixnet-firewall-revert.timer \
-          nixnet-firewall-revert.service 2>/dev/null || true
-      }
+    if !cfg.autoRevert.enable then
+      ''
+        nixnet_cancel_revert() { :; }
+        nixnet_arm_revert() { :; }
+        nixnet_ensure_revert() { :; }
+        nixnet_clean_stale_revert() { :; }
+      ''
+    else
+      ''
+        nixnet_cancel_revert() {
+          ${pkgs.systemd}/bin/systemctl stop nixnet-firewall-revert.timer \
+            nixnet-firewall-revert.service 2>/dev/null || true
+        }
 
-      nixnet_arm_revert() {
-        ${pkgs.systemd}/bin/systemctl --no-block restart nixnet-firewall-revert.timer
-      }
+        nixnet_arm_revert() {
+          ${pkgs.systemd}/bin/systemctl --no-block restart nixnet-firewall-revert.timer
+        }
 
-      nixnet_ensure_revert() {
-        if [ -f ${pendingFile} ] && [ -f ${pendingHashFile} ] \
-          && [ "$(cat ${pendingHashFile})" = "${rulesetHash}" ] \
-          && ! ${pkgs.systemd}/bin/systemctl is-active --quiet nixnet-firewall-revert.timer \
-          && ! ${pkgs.systemd}/bin/systemctl is-active --quiet nixnet-firewall-revert.service; then
-          ${pkgs.systemd}/bin/systemctl --no-block start nixnet-firewall-revert.timer
-        fi
-      }
+        nixnet_ensure_revert() {
+          if [ -f ${pendingFile} ] && [ -f ${pendingHashFile} ] \
+            && [ "$(cat ${pendingHashFile})" = "${rulesetHash}" ] \
+            && ! ${pkgs.systemd}/bin/systemctl is-active --quiet nixnet-firewall-revert.timer \
+            && ! ${pkgs.systemd}/bin/systemctl is-active --quiet nixnet-firewall-revert.service; then
+            ${pkgs.systemd}/bin/systemctl --no-block start nixnet-firewall-revert.timer
+          fi
+        }
 
-      nixnet_clean_stale_revert() {
-        if { [ -e ${pendingFile} ] || [ -e ${pendingHashFile} ]; } \
-          && { [ ! -f ${pendingFile} ] || [ ! -f ${pendingHashFile} ] \
-            || [ "$(cat ${pendingHashFile})" != "${rulesetHash}" ]; }; then
-          nixnet_cancel_revert
-          rm -f ${pendingFile} ${pendingHashFile}
-        fi
-      }
-    '';
+        nixnet_clean_stale_revert() {
+          if { [ -e ${pendingFile} ] || [ -e ${pendingHashFile} ]; } \
+            && { [ ! -f ${pendingFile} ] || [ ! -f ${pendingHashFile} ] \
+              || [ "$(cat ${pendingHashFile})" != "${rulesetHash}" ]; }; then
+            nixnet_cancel_revert
+            rm -f ${pendingFile} ${pendingHashFile}
+          fi
+        }
+      '';
 
   confirm = pkgs.writeShellApplication {
     name = "nixnet-firewall-confirm";
-    runtimeInputs = [ pkgs.systemd pkgs.util-linux ];
+    runtimeInputs = [
+      pkgs.systemd
+      pkgs.util-linux
+    ];
     text = ''
       ${stateFunc}
       nixnet_lock
@@ -427,30 +480,31 @@ let
   # Written atomically (tmp + rename) because a Prometheus textfile collector reads this file on its
   # own schedule and a half-written one parses as a scrape error.
   metricsFunc =
-    if cfg.metricsFile == null
-    then "nixnet_write_metrics() { :; }\n"
-    else ''
-      nixnet_write_metrics() {
-        _enforced="$1"
-        _repairs=0
-        if [ -f ${repairCountFile} ]; then _repairs="$(cat ${repairCountFile})"; fi
-        mkdir -p "$(dirname ${cfg.metricsFile})"
-        _tmp="${cfg.metricsFile}.$$.tmp"
-        {
-          echo "# HELP nixnet_firewall_enforced 1 when the loaded nftables table is the one this generation renders."
-          echo "# TYPE nixnet_firewall_enforced gauge"
-          echo "nixnet_firewall_enforced $_enforced"
-          echo "# HELP nixnet_firewall_repairs_total Reloads by the reconcile loop after finding the ruleset absent or foreign."
-          echo "# TYPE nixnet_firewall_repairs_total counter"
-          echo "nixnet_firewall_repairs_total $_repairs"
-          echo "# HELP nixnet_firewall_last_check_seconds Unix time of the last completed firewall check."
-          echo "# TYPE nixnet_firewall_last_check_seconds gauge"
-          echo "nixnet_firewall_last_check_seconds $(date +%s)"
-        } > "$_tmp"
-        chmod 0644 "$_tmp"
-        mv -f "$_tmp" ${cfg.metricsFile}
-      }
-    '';
+    if cfg.metricsFile == null then
+      "nixnet_write_metrics() { :; }\n"
+    else
+      ''
+        nixnet_write_metrics() {
+          _enforced="$1"
+          _repairs=0
+          if [ -f ${repairCountFile} ]; then _repairs="$(cat ${repairCountFile})"; fi
+          mkdir -p "$(dirname ${cfg.metricsFile})"
+          _tmp="${cfg.metricsFile}.$$.tmp"
+          {
+            echo "# HELP nixnet_firewall_enforced 1 when the loaded nftables table is the one this generation renders."
+            echo "# TYPE nixnet_firewall_enforced gauge"
+            echo "nixnet_firewall_enforced $_enforced"
+            echo "# HELP nixnet_firewall_repairs_total Reloads by the reconcile loop after finding the ruleset absent or foreign."
+            echo "# TYPE nixnet_firewall_repairs_total counter"
+            echo "nixnet_firewall_repairs_total $_repairs"
+            echo "# HELP nixnet_firewall_last_check_seconds Unix time of the last completed firewall check."
+            echo "# TYPE nixnet_firewall_last_check_seconds gauge"
+            echo "nixnet_firewall_last_check_seconds $(date +%s)"
+          } > "$_tmp"
+          chmod 0644 "$_tmp"
+          mv -f "$_tmp" ${cfg.metricsFile}
+        }
+      '';
 
   # ── FW-4: the reconcile loop ────────────────────────────────────────────────────────────────
   #
@@ -472,7 +526,9 @@ let
     ${metricsFunc}
     ${inForceFunc}
     nixnet_lock
-    ${lib.optionalString (!cfg.autoRevert.enable) "rm -f ${pendingFile} ${pendingHashFile} ${revertedHashFile}"}
+    ${lib.optionalString (
+      !cfg.autoRevert.enable
+    ) "rm -f ${pendingFile} ${pendingHashFile} ${revertedHashFile}"}
     nixnet_clean_stale_revert
 
     # A deliberate revert is stronger than the presence of the marker: somebody may have loaded
@@ -535,7 +591,9 @@ let
     ${metricsFunc}
     ${inForceFunc}
     nixnet_lock
-    ${lib.optionalString (!cfg.autoRevert.enable) "rm -f ${pendingFile} ${pendingHashFile} ${revertedHashFile}"}
+    ${lib.optionalString (
+      !cfg.autoRevert.enable
+    ) "rm -f ${pendingFile} ${pendingHashFile} ${revertedHashFile}"}
     nixnet_clean_stale_revert
 
     # A ruleset that the dead-man switch rejected stays rejected across service restarts and
@@ -656,35 +714,41 @@ let
   # change, where a failed `ExecReload` leaves the unit ACTIVE and SUCCESSFUL (measured: systemd
   # marks the job failed, not the unit). A firewall that failed to apply and reports success is the
   # exact failure this repo is being rebuilt around.
-  applyUnit =
-    {
-      description =
-        if cfg.enable
-        then "nixnet: apply the host packet filter (table inet ${cfg.table})"
-        else "nixnet: assert nixnet's packet-filter table is absent";
-      wantedBy = [ (if isSystemManager then "system-manager.target" else "multi-user.target") ];
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-        ExecStart = "${if cfg.enable then applyScript else teardownScript}";
-        TimeoutStartSec = "2min";
-      };
-    }
-    // lib.optionalAttrs (!isSystemManager) {
-      # Same ordering nixpkgs' own nftables unit uses: the filter is in force before anything
-      # brings an interface up, and it is not subject to the default dependency web that would
-      # order it after the network it is supposed to precede.
-      after = [ "sysinit.target" ];
-      before = [ "network-pre.target" "shutdown.target" ];
-      wants = [ "network-pre.target" ];
-      conflicts = [ "shutdown.target" ];
-      unitConfig.DefaultDependencies = false;
+  applyUnit = {
+    description =
+      if cfg.enable then
+        "nixnet: apply the host packet filter (table inet ${cfg.table})"
+      else
+        "nixnet: assert nixnet's packet-filter table is absent";
+    wantedBy = [ (if isSystemManager then "system-manager.target" else "multi-user.target") ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = "${if cfg.enable then applyScript else teardownScript}";
+      TimeoutStartSec = "2min";
     };
+  }
+  // lib.optionalAttrs (!isSystemManager) {
+    # Same ordering nixpkgs' own nftables unit uses: the filter is in force before anything
+    # brings an interface up, and it is not subject to the default dependency web that would
+    # order it after the network it is supposed to precede.
+    after = [ "sysinit.target" ];
+    before = [
+      "network-pre.target"
+      "shutdown.target"
+    ];
+    wants = [ "network-pre.target" ];
+    conflicts = [ "shutdown.target" ];
+    unitConfig.DefaultDependencies = false;
+  };
 
   ruleType = lib.types.submodule {
     options = {
       protocol = lib.mkOption {
-        type = lib.types.enum [ "tcp" "udp" ];
+        type = lib.types.enum [
+          "tcp"
+          "udp"
+        ];
         default = "tcp";
         description = "Transport protocol this rule matches.";
       };
@@ -694,14 +758,27 @@ let
         description = "Discrete destination ports. Rendered as an nftables set alongside `portRanges` when there is more than one entry total.";
       };
       portRanges = lib.mkOption {
-        type = lib.types.listOf (lib.types.submodule {
-          options = {
-            from = lib.mkOption { type = lib.types.port; description = "First port, inclusive."; };
-            to = lib.mkOption { type = lib.types.port; description = "Last port, inclusive."; };
-          };
-        });
+        type = lib.types.listOf (
+          lib.types.submodule {
+            options = {
+              from = lib.mkOption {
+                type = lib.types.port;
+                description = "First port, inclusive.";
+              };
+              to = lib.mkOption {
+                type = lib.types.port;
+                description = "Last port, inclusive.";
+              };
+            };
+          }
+        );
         default = [ ];
-        example = [{ from = 49160; to = 49360; }];
+        example = [
+          {
+            from = 49160;
+            to = 49360;
+          }
+        ];
         description = ''
           Destination port ranges. For a service that needs more than a handful of ports (a TURN
           relay range, say) — enumerating each one individually in `ports` would work but reads as
@@ -746,7 +823,14 @@ let
   addressingType = lib.types.submodule {
     options = {
       v4 = lib.mkOption {
-        type = lib.types.nullOr (lib.types.enum [ "static" "dhcp" "none" "unmanaged" ]);
+        type = lib.types.nullOr (
+          lib.types.enum [
+            "static"
+            "dhcp"
+            "none"
+            "unmanaged"
+          ]
+        );
         default = null;
         example = "dhcp";
         description = ''
@@ -761,7 +845,15 @@ let
         '';
       };
       v6 = lib.mkOption {
-        type = lib.types.nullOr (lib.types.enum [ "static" "dhcp" "slaac" "none" "unmanaged" ]);
+        type = lib.types.nullOr (
+          lib.types.enum [
+            "static"
+            "dhcp"
+            "slaac"
+            "none"
+            "unmanaged"
+          ]
+        );
         default = null;
         example = "slaac";
         description = ''
@@ -781,17 +873,19 @@ in
   # no `description`, `default` or `example` — because a second declaration carrying any of those
   # is a hard "already declared" error against core's own.
   options.nixnet.interfaces = lib.mkOption {
-    type = lib.types.attrsOf (lib.types.submodule {
-      options.addressing = lib.mkOption {
-        type = addressingType;
-        default = { };
-        description = ''
-          How this interface is addressed, per family. THE fact the firewall could not see when it
-          lived in its own repo. Declared, never discovered from the running system: nixnet reports
-          a disagreement between this and the kernel, it does not correct one.
-        '';
-      };
-    });
+    type = lib.types.attrsOf (
+      lib.types.submodule {
+        options.addressing = lib.mkOption {
+          type = addressingType;
+          default = { };
+          description = ''
+            How this interface is addressed, per family. THE fact the firewall could not see when it
+            lived in its own repo. Declared, never discovered from the running system: nixnet reports
+            a disagreement between this and the kernel, it does not correct one.
+          '';
+        };
+      }
+    );
   };
 
   options.nixnet.firewall = {
@@ -881,12 +975,21 @@ in
     };
 
     silentDrops = lib.mkOption {
-      type = lib.types.listOf (lib.types.submodule {
-        options = {
-          match = lib.mkOption { type = lib.types.str; description = "Raw nftables matcher, e.g. `udp dport 5355`."; };
-          comment = lib.mkOption { type = lib.types.str; default = ""; description = "Why this is dropped without logging."; };
-        };
-      });
+      type = lib.types.listOf (
+        lib.types.submodule {
+          options = {
+            match = lib.mkOption {
+              type = lib.types.str;
+              description = "Raw nftables matcher, e.g. `udp dport 5355`.";
+            };
+            comment = lib.mkOption {
+              type = lib.types.str;
+              default = "";
+              description = "Why this is dropped without logging.";
+            };
+          };
+        }
+      );
       default = [ ];
       description = ''
         Traffic dropped WITHOUT logging. These packets are dropped either way; the point is to stop
@@ -915,18 +1018,20 @@ in
       };
 
       trustedInterfacePairs = lib.mkOption {
-        type = lib.types.listOf (lib.types.submodule {
-          options = {
-            ingress = lib.mkOption {
-              type = lib.types.str;
-              description = "Authenticated ingress interface.";
+        type = lib.types.listOf (
+          lib.types.submodule {
+            options = {
+              ingress = lib.mkOption {
+                type = lib.types.str;
+                description = "Authenticated ingress interface.";
+              };
+              egress = lib.mkOption {
+                type = lib.types.str;
+                description = "Permitted egress interface for packets from ingress.";
+              };
             };
-            egress = lib.mkOption {
-              type = lib.types.str;
-              description = "Permitted egress interface for packets from ingress.";
-            };
-          };
-        });
+          }
+        );
         default = [ ];
         description = ''
           Exact interface pairs trusted to forward every protocol. This is for a
@@ -1112,9 +1217,9 @@ in
     # deciding where the fence goes. That is why its four guards sit in the UNCONDITIONAL assertion
     # list below rather than beside the rest of the firewall's checks.
     (lib.optionalAttrs (options.nixnet ? overlay) {
-      nixnet.overlay.confineExternalRanges =
-        lib.mkIf (confinementActive && (overlayCfg.advertiseRoutes or [ ]) != [ ])
-          (lib.mkDefault derivedConfinementRanges);
+      nixnet.overlay.confineExternalRanges = lib.mkIf (
+        confinementActive && (overlayCfg.advertiseRoutes or [ ]) != [ ]
+      ) (lib.mkDefault derivedConfinementRanges);
     })
 
     # OUTSIDE the enable gate on purpose — see `applyUnit` and `teardownScript`: `enable = false`
@@ -1251,206 +1356,206 @@ in
       boot.kernelModules = firewallKernelModules;
     })
 
-    (lib.mkIf cfg.enable (lib.mkMerge [
-      {
-        assertions = [
-          {
-            # THE assertion. Everything else in this module is convenience; this is the one that
-            # stops a machine being lost. A default-drop input policy with no management interface
-            # is a config that builds, activates, reports success, and strands the host — and it
-            # fails HERE, on the build host, not at activation time on the far end of the ssh
-            # session that is about to close.
-            assertion = cfg.management.interfaces != [ ] || cfg.trustedInterfaces != [ ];
-            message = ''
-              nixnet.firewall: refusing to build a default-drop firewall with no way back in.
+    (lib.mkIf cfg.enable (
+      lib.mkMerge [
+        {
+          assertions = [
+            {
+              # THE assertion. Everything else in this module is convenience; this is the one that
+              # stops a machine being lost. A default-drop input policy with no management interface
+              # is a config that builds, activates, reports success, and strands the host — and it
+              # fails HERE, on the build host, not at activation time on the far end of the ssh
+              # session that is about to close.
+              assertion = cfg.management.interfaces != [ ] || cfg.trustedInterfaces != [ ];
+              message = ''
+                nixnet.firewall: refusing to build a default-drop firewall with no way back in.
 
-              `nixnet.firewall.management.interfaces` is empty and so is
-              `nixnet.firewall.trustedInterfaces`, so nothing would keep the management port
-              reachable. On a remote host this activates cleanly and then strands the machine.
+                `nixnet.firewall.management.interfaces` is empty and so is
+                `nixnet.firewall.trustedInterfaces`, so nothing would keep the management port
+                reachable. On a remote host this activates cleanly and then strands the machine.
 
-              Set `nixnet.firewall.management.interfaces` to the interface you administer this host
-              over — the overlay interface, not the LAN, if the LAN is not how you actually reach it.
-            '';
-          }
-          {
-            # The typo class, and the DHCP class, closed by the same check: an interface named in a
-            # rule must be one this host has declared, with its addressing stated. A misspelled
-            # interface matches nothing and fails OPEN with no error anywhere; an interface whose
-            # addressing nobody stated is one whose DHCP accepts nothing can derive.
-            assertion = undeclaredInterfaces == [ ];
-            message = ''
-              nixnet.firewall names an interface that is not declared in `nixnet.interfaces`:
-              ${lib.concatStringsSep ", " undeclaredInterfaces}
+                Set `nixnet.firewall.management.interfaces` to the interface you administer this host
+                over — the overlay interface, not the LAN, if the LAN is not how you actually reach it.
+              '';
+            }
+            {
+              # The typo class, and the DHCP class, closed by the same check: an interface named in a
+              # rule must be one this host has declared, with its addressing stated. A misspelled
+              # interface matches nothing and fails OPEN with no error anywhere; an interface whose
+              # addressing nobody stated is one whose DHCP accepts nothing can derive.
+              assertion = undeclaredInterfaces == [ ];
+              message = ''
+                nixnet.firewall names an interface that is not declared in `nixnet.interfaces`:
+                ${lib.concatStringsSep ", " undeclaredInterfaces}
 
-              A rule naming an interface this host does not have matches nothing and fails OPEN —
-              silently, with the rule still sitting there looking correct. Declare the interface
-              (with its `addressing`), or fix the name.
-            '';
-          }
-          {
-            assertion = addressinglessInterfaces == [ ];
-            message = ''
-              nixnet.firewall names an interface whose addressing nobody stated:
-              ${lib.concatStringsSep ", " addressinglessInterfaces}
+                A rule naming an interface this host does not have matches nothing and fails OPEN —
+                silently, with the rule still sitting there looking correct. Declare the interface
+                (with its `addressing`), or fix the name.
+              '';
+            }
+            {
+              assertion = addressinglessInterfaces == [ ];
+              message = ''
+                nixnet.firewall names an interface whose addressing nobody stated:
+                ${lib.concatStringsSep ", " addressinglessInterfaces}
 
-              Set both `addressing.v4` and `addressing.v6` (`static`/`dhcp`/`slaac`/`none`/
-              `unmanaged`). This is the fact the DHCP client accepts derive from: unset means
-              nobody said, and a DHCP-addressed host that nobody said was DHCP-addressed gets a
-              default-drop input chain that eats its own lease renewal — a host that stays up for
-              most of a day and then goes dark. `unmanaged` is a real answer, and a different one
-              from silence.
-            '';
-          }
-          {
-            assertion = !cfg.forward.enable -> cfg.forward.rules == [ ];
-            message = ''
-              nixnet.firewall: `forward.rules` are declared but `forward.enable` is false, so none
-              of them apply. Declaring rules into a chain that is never created reads as done and
-              does nothing — the same class of silent no-op this module exists to prevent elsewhere.
-            '';
-          }
-          {
-            assertion = !cfg.forward.enable -> cfg.forward.trustedInterfacePairs == [ ];
-            message = ''
-              nixnet.firewall: `forward.trustedInterfacePairs` are declared but `forward.enable`
-              is false, so none apply. Enable the forward chain explicitly before granting an
-              authenticated transit any forwarding privilege.
-            '';
-          }
-          {
-            assertion = lib.all (r: r.ports != [ ] || r.portRanges != [ ]) (cfg.allow ++ cfg.forward.rules);
-            message = ''
-              nixnet.firewall: a rule in `allow` or `forward.rules` has neither `ports` nor
-              `portRanges` set, so it matches nothing — almost certainly a missing value rather than
-              an intentional rule.
-            '';
-          }
+                Set both `addressing.v4` and `addressing.v6` (`static`/`dhcp`/`slaac`/`none`/
+                `unmanaged`). This is the fact the DHCP client accepts derive from: unset means
+                nobody said, and a DHCP-addressed host that nobody said was DHCP-addressed gets a
+                default-drop input chain that eats its own lease renewal — a host that stays up for
+                most of a day and then goes dark. `unmanaged` is a real answer, and a different one
+                from silence.
+              '';
+            }
+            {
+              assertion = !cfg.forward.enable -> cfg.forward.rules == [ ];
+              message = ''
+                nixnet.firewall: `forward.rules` are declared but `forward.enable` is false, so none
+                of them apply. Declaring rules into a chain that is never created reads as done and
+                does nothing — the same class of silent no-op this module exists to prevent elsewhere.
+              '';
+            }
+            {
+              assertion = !cfg.forward.enable -> cfg.forward.trustedInterfacePairs == [ ];
+              message = ''
+                nixnet.firewall: `forward.trustedInterfacePairs` are declared but `forward.enable`
+                is false, so none apply. Enable the forward chain explicitly before granting an
+                authenticated transit any forwarding privilege.
+              '';
+            }
+            {
+              assertion = lib.all (r: r.ports != [ ] || r.portRanges != [ ]) (cfg.allow ++ cfg.forward.rules);
+              message = ''
+                nixnet.firewall: a rule in `allow` or `forward.rules` has neither `ports` nor
+                `portRanges` set, so it matches nothing — almost certainly a missing value rather than
+                an intentional rule.
+              '';
+            }
 
-        ];
+          ];
 
-        warnings =
-          lib.optional (cfg.trustedInterfaces != [ ] && cfg.management.interfaces == [ ])
-            ''
+          warnings =
+            lib.optional (cfg.trustedInterfaces != [ ] && cfg.management.interfaces == [ ]) ''
               nixnet.firewall: relying on `trustedInterfaces` alone for management access. That
               works, but it accepts ALL traffic on those interfaces rather than just the management
               port. Prefer `management.interfaces` unless the blanket trust is intended.
             ''
-          ++ lib.optional (cfg.forward.enable && isRoutingPeer && overlayInterface == null)
-            ''
+            ++ lib.optional (cfg.forward.enable && isRoutingPeer && overlayInterface == null) ''
               nixnet.firewall: this host advertises overlay routes and enables a drop-policy forward
               chain, but nixnet.overlay.overlayInterface is null, so the routed overlay accepts
               could not be derived. Routed traffic will be dropped by this chain.
             ''
-          # A selection this backend cannot satisfy is SAID, never silently dropped. Same reasoning
-          # as the tool catalogue's own `null`: "installed nothing because there is nothing to
-          # install" and "installed nothing" are the same observation from outside unless one of
-          # them speaks.
-          ++ lib.optional (tooling.unavailable != [ ])
-            (tl.unavailableWarning {
-              option = "nixnet.firewall.tooling";
-              inherit (tooling) backend unavailable;
-            });
+            # A selection this backend cannot satisfy is SAID, never silently dropped. Same reasoning
+            # as the tool catalogue's own `null`: "installed nothing because there is nothing to
+            # install" and "installed nothing" are the same observation from outside unless one of
+            # them speaks.
+            ++ lib.optional (tooling.unavailable != [ ]) (
+              tl.unavailableWarning {
+                option = "nixnet.firewall.tooling";
+                inherit (tooling) backend unavailable;
+              }
+            );
 
-        # `environment.systemPackages` is the SAME option name on both Linux backends -- NixOS
-        # links it into the system profile, system-manager buildEnv's it into
-        # /run/system-manager/sw and puts that on PATH -- so the install site needs no backend
-        # branch at all. What needed one is the package NAME, and that lives in lib/tooling.nix.
-        environment.systemPackages =
-          lib.optionals cfg.autoRevert.enable [ confirm ]
-          ++ tooling.packages;
+          # `environment.systemPackages` is the SAME option name on both Linux backends -- NixOS
+          # links it into the system profile, system-manager buildEnv's it into
+          # /run/system-manager/sw and puts that on PATH -- so the install site needs no backend
+          # branch at all. What needed one is the package NAME, and that lives in lib/tooling.nix.
+          environment.systemPackages = lib.optionals cfg.autoRevert.enable [ confirm ] ++ tooling.packages;
 
-        systemd.services.nixnet-firewall-revert = lib.mkIf cfg.autoRevert.enable {
-          description = "nixnet: restore the previous ruleset (confirmation window expired)";
-          serviceConfig = {
-            Type = "oneshot";
-            ExecStart = "${revertScript}";
-            TimeoutStartSec = "2min";
+          systemd.services.nixnet-firewall-revert = lib.mkIf cfg.autoRevert.enable {
+            description = "nixnet: restore the previous ruleset (confirmation window expired)";
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = "${revertScript}";
+              TimeoutStartSec = "2min";
+            };
           };
-        };
 
-        # Deliberately NOT `wantedBy = [ "timers.target" ]`. That is what armed the countdown on
-        # every boot regardless of whether anything had changed; the apply path starts this timer
-        # explicitly, and only when the ruleset differs from the last one applied.
-        systemd.timers.nixnet-firewall-revert = lib.mkIf cfg.autoRevert.enable {
-          description = "nixnet: auto-revert countdown";
-          timerConfig = {
-            OnActiveSec = cfg.autoRevert.seconds;
-            AccuracySec = "1s";
-            RemainAfterElapse = false;
+          # Deliberately NOT `wantedBy = [ "timers.target" ]`. That is what armed the countdown on
+          # every boot regardless of whether anything had changed; the apply path starts this timer
+          # explicitly, and only when the ruleset differs from the last one applied.
+          systemd.timers.nixnet-firewall-revert = lib.mkIf cfg.autoRevert.enable {
+            description = "nixnet: auto-revert countdown";
+            timerConfig = {
+              OnActiveSec = cfg.autoRevert.seconds;
+              AccuracySec = "1s";
+              RemainAfterElapse = false;
+            };
           };
-        };
 
-        # FW-4. This one IS `wantedBy = timers.target` — the opposite of the revert timer above, and
-        # for the opposite reason: the revert must fire only when an operator changed something,
-        # this must fire always, because the events it watches for are precisely the ones nobody
-        # announces.
-        systemd.services.nixnet-firewall-reconcile = lib.mkIf cfg.reconcile.enable {
-          description = "nixnet: verify the packet filter is in force, and reload it if not";
-          serviceConfig = {
-            Type = "oneshot";
-            ExecStart = "${reconcileScript}";
-            TimeoutStartSec = "2min";
+          # FW-4. This one IS `wantedBy = timers.target` — the opposite of the revert timer above, and
+          # for the opposite reason: the revert must fire only when an operator changed something,
+          # this must fire always, because the events it watches for are precisely the ones nobody
+          # announces.
+          systemd.services.nixnet-firewall-reconcile = lib.mkIf cfg.reconcile.enable {
+            description = "nixnet: verify the packet filter is in force, and reload it if not";
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = "${reconcileScript}";
+              TimeoutStartSec = "2min";
+            };
           };
-        };
 
-        systemd.timers.nixnet-firewall-reconcile = lib.mkIf cfg.reconcile.enable {
-          description = "nixnet: firewall reconcile interval";
-          wantedBy = [ "timers.target" ];
-          timerConfig = {
-            # OnBootSec, not OnStartupSec: the first check is a real check, after the apply unit has
-            # had its turn. A check that races the apply reports a drift that is one second old.
-            OnBootSec = "${toString cfg.reconcile.intervalSec}s";
-            OnUnitActiveSec = "${toString cfg.reconcile.intervalSec}s";
-            AccuracySec = "5s";
-            Unit = "nixnet-firewall-reconcile.service";
+          systemd.timers.nixnet-firewall-reconcile = lib.mkIf cfg.reconcile.enable {
+            description = "nixnet: firewall reconcile interval";
+            wantedBy = [ "timers.target" ];
+            timerConfig = {
+              # OnBootSec, not OnStartupSec: the first check is a real check, after the apply unit has
+              # had its turn. A check that races the apply reports a drift that is one second old.
+              OnBootSec = "${toString cfg.reconcile.intervalSec}s";
+              OnUnitActiveSec = "${toString cfg.reconcile.intervalSec}s";
+              AccuracySec = "5s";
+              Unit = "nixnet-firewall-reconcile.service";
+            };
           };
-        };
-      }
+        }
 
-      # The ruleset on disk, for a human with an `nft` and a question. The unit does NOT load it
-      # from here (it names the store path, see `rulesetFile`); this copy is documentation that
-      # happens to be executable.
-      #
-      # `replaceExisting` is system-manager-only, and there it is not tidiness: on a foreign distro
-      # the distro's own package may already own this path, and without the flag system-manager
-      # SILENTLY SKIPS the file — the module would appear to apply, change nothing, and leave
-      # whatever was there in force. It does not exist as an option under real NixOS at all, hence
-      # `optionalAttrs` rather than `mkIf`: the module system checks a definition's structural KEYS
-      # against declared options independent of any mkIf condition, the same trap core.nix
-      # documents for `system.activationScripts`.
-      {
-        environment.etc."nftables/nixnet.nft" = {
-          source = rulesetFile;
-          mode = "0444";
-        } // lib.optionalAttrs isSystemManager {
-          replaceExisting = true;
-        };
-      }
-
-      (lib.optionalAttrs (!isSystemManager) {
-        assertions = [
-          {
-            # Two default-drop input chains at the same hook is not "belt and braces": every base
-            # chain sees the packet and ANY chain's drop is final, so the effective policy is the
-            # INTERSECTION of the two accept sets. A port this module opens that nixpkgs' firewall
-            # does not is closed anyway, with both configurations looking correct in isolation.
-            assertion = !(config.networking.firewall.enable or false)
-              && !(config.networking.nftables.enable or false);
-            message = ''
-              nixnet.firewall is enabled alongside networking.firewall or networking.nftables.
-
-              Set `networking.firewall.enable = false;` (it defaults to true) and leave
-              `networking.nftables.enable` off.
-
-              Two default-drop input chains at one hook intersect rather than combine: a rule this
-              module accepts is still dropped if the other chain does not, and neither
-              configuration looks wrong on its own. nixpkgs' nftables module additionally defaults
-              to `flush ruleset` whenever it is handed a raw ruleset, which would take every other
-              table on this host with it.
-            '';
+        # The ruleset on disk, for a human with an `nft` and a question. The unit does NOT load it
+        # from here (it names the store path, see `rulesetFile`); this copy is documentation that
+        # happens to be executable.
+        #
+        # `replaceExisting` is system-manager-only, and there it is not tidiness: on a foreign distro
+        # the distro's own package may already own this path, and without the flag system-manager
+        # SILENTLY SKIPS the file — the module would appear to apply, change nothing, and leave
+        # whatever was there in force. It does not exist as an option under real NixOS at all, hence
+        # `optionalAttrs` rather than `mkIf`: the module system checks a definition's structural KEYS
+        # against declared options independent of any mkIf condition, the same trap core.nix
+        # documents for `system.activationScripts`.
+        {
+          environment.etc."nftables/nixnet.nft" = {
+            source = rulesetFile;
+            mode = "0444";
           }
-        ];
-      })
-    ]))
+          // lib.optionalAttrs isSystemManager {
+            replaceExisting = true;
+          };
+        }
+
+        (lib.optionalAttrs (!isSystemManager) {
+          assertions = [
+            {
+              # Two default-drop input chains at the same hook is not "belt and braces": every base
+              # chain sees the packet and ANY chain's drop is final, so the effective policy is the
+              # INTERSECTION of the two accept sets. A port this module opens that nixpkgs' firewall
+              # does not is closed anyway, with both configurations looking correct in isolation.
+              assertion =
+                !(config.networking.firewall.enable or false) && !(config.networking.nftables.enable or false);
+              message = ''
+                nixnet.firewall is enabled alongside networking.firewall or networking.nftables.
+
+                Set `networking.firewall.enable = false;` (it defaults to true) and leave
+                `networking.nftables.enable` off.
+
+                Two default-drop input chains at one hook intersect rather than combine: a rule this
+                module accepts is still dropped if the other chain does not, and neither
+                configuration looks wrong on its own. nixpkgs' nftables module additionally defaults
+                to `flush ruleset` whenever it is handed a raw ruleset, which would take every other
+                table on this host with it.
+              '';
+            }
+          ];
+        })
+      ]
+    ))
   ];
 }

@@ -29,19 +29,24 @@
 #               port (so it still gets an nginx block).
 #   slot      = a small integer, this service's stable offset within
 #               `l4ClusterIpPrefix` for the direct (non-proxied) DNS answer.
-{ lib
-, services
-, machines ? { } # name -> { lan = "host-or-ip"; } for extra hosts{} entries
-, zone # e.g. "example.com" — the domain this proxies/resolves
-, proxyClusterIP # the in-cluster ClusterIP this nginx itself listens on
-, l4ClusterIpPrefix # e.g. "10.42.64" — direct L4 services get "<prefix>.<slot>"
-, upstreamForward ? [ "1.1.1.1" "1.0.0.1" ] # DNS forwarded here for anything NOT in the registry
+{
+  lib,
+  services,
+  machines ? { }, # name -> { lan = "host-or-ip"; } for extra hosts{} entries
+  zone, # e.g. "example.com" — the domain this proxies/resolves
+  proxyClusterIP, # the in-cluster ClusterIP this nginx itself listens on
+  l4ClusterIpPrefix, # e.g. "10.42.64" — direct L4 services get "<prefix>.<slot>"
+  upstreamForward ? [
+    "1.1.1.1"
+    "1.0.0.1"
+  ], # DNS forwarded here for anything NOT in the registry
 }:
 let
   # An HTTP service gets a proxy block + a DNS answer to the proxy when it is
   # present on at least one named HTTP plane (internal OR public OR nb) and is
   # not an L4 service, unless that L4 port is explicitly an HTTP UI.
-  isHttp = s:
+  isHttp =
+    s:
     ((s.internal or false) || (s.public or false) || (s.nb or false))
     && (!(s.l4 or false) || (s.httpUi or false));
   httpSvcs = lib.filterAttrs (_: isHttp) services;
@@ -55,8 +60,8 @@ let
   clusterIP = s: "${l4ClusterIpPrefix}.${toString s.slot}";
 
   serverBlock = name: s: ''
-      server { listen 80; listen 443 ssl; server_name ${name}.${zone}; ssl_certificate /certs/tls.crt; ssl_certificate_key /certs/tls.key;
-        location / { proxy_pass http://${s.backend}; proxy_set_header Host $host; proxy_set_header X-Forwarded-Proto https; proxy_set_header X-Forwarded-For $remote_addr; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection $conn_upgrade; } }'';
+    server { listen 80; listen 443 ssl; server_name ${name}.${zone}; ssl_certificate /certs/tls.crt; ssl_certificate_key /certs/tls.key;
+      location / { proxy_pass http://${s.backend}; proxy_set_header Host $host; proxy_set_header X-Forwarded-Proto https; proxy_set_header X-Forwarded-For $remote_addr; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection $conn_upgrade; } }'';
 
   nginxConf = ''
     worker_processes auto; events { worker_connections 1024; }
