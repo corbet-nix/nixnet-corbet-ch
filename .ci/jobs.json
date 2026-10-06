@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "generator": "ccid render v1",
+  "tool_revision": "81ebac8e86e20bc93b69d5e912bbcb0c0d036d58",
+  "manifest_sha256": "055fcf72b12cea048e87109acdb3ac650e41b02afb1a2b4527d4da62319ff4c9",
+  "jobs": {
+    "verify": {
+      "job": "verify",
+      "scheduler": "crow",
+      "checks": [
+        "native",
+        "eval",
+        "list",
+        "all-systems",
+        "package",
+        "rust",
+        "firewall-kernel-boundary"
+      ],
+      "workflow": "repository-jobs",
+      "command": [
+        "bash",
+        ".ci/run-cached.sh"
+      ]
+    }
+  }
+}

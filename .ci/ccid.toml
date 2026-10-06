@@ -21,6 +21,7 @@ mode = "all-systems"
 
 [checks.package]
 kind = "commands"
+cache_tools = [["nix", "--version"], ["moon", "--version"], ["proto", "--version"]]
 commands = [["nix", "build", "--no-link", "--no-update-lock-file", ".#nixnet"]]
 
 [checks.rust]
@@ -30,4 +31,16 @@ all_targets = true
 
 [checks.firewall-kernel-boundary]
 kind = "commands"
+cache_tools = [["nix", "--version"], ["moon", "--version"], ["proto", "--version"]]
 commands = [["nix", "build", "--no-link", "--no-update-lock-file", ".#checks.x86_64-linux.eval-checks", ".#checks.x86_64-linux.vm-firewall-apply-failure", ".#checks.x86_64-linux.vm-firewall-foreign-table"]]
+
+# Pre-existing nix checks above preserved verbatim; Crow job wiring appended below.
+
+[render]
+tool_revision = "81ebac8e86e20bc93b69d5e912bbcb0c0d036d58"
+
+[jobs.verify]
+scheduler = "crow"
+checks = ["native", "eval", "list", "all-systems", "package", "rust", "firewall-kernel-boundary"]
+workflow = "repository-jobs"
+command = ["bash", ".ci/run-cached.sh"]
