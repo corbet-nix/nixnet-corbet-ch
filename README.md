@@ -512,6 +512,32 @@ count:
 nix-instantiate --eval --strict experiments/render-check.nix -A ok
 ```
 
+## Traffic classes — bulk never stalls the latency-critical flows (`nixnet.qos`)
+
+A shared uplink queues at its narrowest point, and on a VPS that is the provider's rate limit: a
+deep FIFO the node cannot reorder. `nixnet.qos` (NixOS only, `nixosModules.qos`) moves the queue
+onto the node. It shapes the uplink to `shaperPercent` (95) of a **measured** `rate` (there is no
+default), labels every packet with one of a few declared **classes** (control, database, drbd, app,
+bulk by default; ports, prefixes, mark, cgroup slice), and schedules them with HTB + fq_codel
+leaves or CAKE. Tunnel devices (WireGuard, an overlay's `cilium_wg0`) can be shaped on the inner
+packet with the same classes, because WireGuard clears the priority, the mark and the DSCP before
+the uplink sees the packet.
+
+```nix
+nixnet.qos = {
+  enable = true;
+  uplink = "ens18";
+  rate = 4750; # Mbit/s, measured
+  tunnels.cilium_wg0.rate = 3000;
+};
+systemd.services.zfs-send.serviceConfig.Slice = "nixnet-qos-bulk.slice";
+```
+
+Design, the measured encapsulation table, the Cilium bandwidth-manager conflict and the limits:
+[`docs/qos.md`](docs/qos.md). Behaviours `QOS-1` to `QOS-6` in `BEHAVIORS.md`; the latency tests
+boot a client, a router whose egress is a deliberately bloated FIFO, and a server, and compare a
+request/response flow's p99 with and without the module under the same bulk load.
+
 ## Radios — declared networks, a ranked link, and a key that stays out of the store
 
 `nixnet.wireless` (`modules/wireless.nix`) declares the radios a host has
@@ -612,6 +638,23 @@ NetworkManager, key excluded. The same text lands on the host at
 you can read and the copy with no key in it.
 
 ## Options reference
+
+`nixnet.qos` (`modules/qos.nix`, NixOS only; design in [`docs/qos.md`](docs/qos.md)):
+
+- `enable`, `uplink` (the shaped device), `rate` (the MEASURED sustainable egress rate in Mbit/s;
+  **no default**, enabling without it is refused), `shaperPercent` (95).
+- `engine` — `"htb"` (HTB + fq_codel leaves, the default) or `"cake"` (diffserv8).
+- `classes.<name>.{priority,share,dscp,match,description}` — `priority` 1 is served first and is
+  unique; `share` is the guaranteed percentage (HTB); `match` is a list of rules, each an AND of
+  `protocol`, `ports` (either direction) / `dport` / `sport`, `src`, `dst`, `cgroup`, `mark`.
+  `defaults.enable` declares the five fleet classes (control, database, drbd, app, bulk);
+  `defaultClass` names the class of everything unclaimed.
+- `slices.enable` — a `nixnet-qos-<class>.slice` per class; membership beats any port rule.
+- `tunnels.<device>.rate` — `null` labels the inner packets (VXLAN, IPsec), a number shapes the
+  device (WireGuard).
+- `dscp.{stamp,trustIncoming}`, `rttMs` (40), `memoryLimit` (MiB, 8), `gsoMaxSize`, `leafArgs`,
+  `cakeArgs`, `table`, `reconcile.{enable,interval}`.
+- `rendered` (read-only) — the exact nft and tc text the units run.
 
 `nixnet.*` (`modules/core.nix`):
 

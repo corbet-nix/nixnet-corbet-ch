@@ -36,6 +36,11 @@ let
     ./firewall-reconcile.nix
     ./hosts-single-writer.nix
     ./lastknowngood-staleness.nix
+    ./qos-cake-latency.nix
+    ./qos-encap-facts.nix
+    ./qos-htb-latency.nix
+    ./qos-refusals.nix
+    ./qos-tunnel.nix
     ./wireguard-transit.nix
     ./wireless-association.nix
     ./wireless-backend-boundary.nix

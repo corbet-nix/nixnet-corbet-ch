@@ -217,6 +217,68 @@ the service publicly or introducing stateful address translation.
 
 Not: the hub never allocates public addresses, NATs the tunnel, or grants forwarding to another interface.
 
+## Traffic classes — a shared uplink never lets bulk stall latency-critical traffic
+### QOS-1 — a small critical flow keeps its latency while bulk saturates the uplink (HTB)
+**GIVEN** an uplink in front of a bottleneck with a deep FIFO (the provider's rate limit), `nixnet.qos` enabled
+with `rate` set to that bottleneck and the HTB engine, and a bulk flow saturating the link, **THEN** a
+request/response flow on a control-class port sees a p99 latency a small fraction of what the same flow sees
+with `nixnet.qos` stopped, and the bulk flow still carries most of the shaped rate.
+
+Why: the bottleneck's FIFO is invisible to the node; by shaping slightly below the measured rate the queue forms
+on the node, where the classes are honoured. Same machines, same load, same bottleneck, with and without the
+module -- the module is the only variable.
+
+Not: the module never changes a table it does not own. A foreign nftables table survives its whole life cycle.
+
+### QOS-2 — the same under CAKE, with classes found by cgroup slice
+**GIVEN** the CAKE engine and a bulk transfer started inside `nixnet-qos-bulk.slice`, **THEN** the critical flow
+keeps its latency exactly as in `QOS-1`, with no port rule naming the bulk transfer at all.
+
+Why: a backup is usually a service, not a port. Membership of a slice is the declarative way to say "this is bulk".
+
+Not: a class never depends on the DSCP an application sets, so a service cannot promote itself with a TOS byte.
+
+### QOS-3 — inside a tunnel, the classes are honoured where the tunnel lets them survive
+**GIVEN** a WireGuard tunnel carrying a critical flow and a bulk flow, `nixnet.qos.tunnels.<dev>.rate` set, **THEN**
+the critical flow keeps its latency inside the tunnel, and a critical flow on the node network outside the tunnel
+keeps it too. **GIVEN** a VXLAN device, `nixnet.qos.tunnels.<dev>` with no rate, created AFTER boot, **THEN** the
+module labels the inner packets, the uplink's control class counts the encapsulated packets of the critical flow
+although no port rule names a VXLAN packet, and the critical flow keeps its latency.
+
+Why: WireGuard hides the inner flow from the uplink (`QOS-4`), so the classes are honoured by a qdisc on the tunnel
+device, which sees the inner packet. VXLAN and IPsec keep `skb->priority`, so the inner class needs only to be
+written once on the way in. A shaper unit follows its device: a tunnel that appears late is picked up.
+
+Not: the uplink is not asked to classify encrypted traffic, and a tunnel's rate is not guessed (it is declared).
+
+### QOS-4 — what an encapsulation preserves is measured, not assumed
+**GIVEN** an inner packet stamped with a DSCP, a mark and a priority, **THEN** the outer packet's DSCP, mark and
+priority after VXLAN, WireGuard and IPsec are exactly the recorded ones (`docs/qos.md`).
+
+Why: every claim in the design -- "WireGuard clears the priority", "VXLAN copies the TOS only when asked" -- decides
+where classification has to happen. A kernel update that changes one of them must fail a test, not a latency chart.
+
+Not: no module option depends on a property this test does not pin.
+
+### QOS-5 — a configuration that cannot shape is refused at evaluation
+**GIVEN** `nixnet.qos.enable` without a measured `rate`, with duplicate priorities, with shares above 100 percent,
+with a port rule lacking a protocol, or with a socket-only rule on a tunnel, **THEN** evaluation fails with a
+message naming the mistake; the same configuration made correct evaluates clean.
+
+Why: a shaper set from a guess shapes nothing and looks like protection.
+
+Not: no silent default for the rate, the one number that must come from a measurement.
+
+### QOS-6 — a replaced qdisc or a deleted table is repaired within one reconcile interval
+**GIVEN** the root qdisc of the uplink replaced by something else, or the classification table deleted, **THEN**
+the drift timer restores both within its interval and logs why.
+
+Why: other software owns qdiscs too (a CNI's bandwidth manager sets its own root qdisc at every agent start). The
+failure is silent -- units green, latency back -- so it must be detected, in the spirit of `FW-4`.
+
+Present devices converge even if their service is inactive, including tunnels that already existed
+when the configuration was activated. For a maintenance stop, stop the reconciliation timer first.
+
 ## Wireless association — radios, keys, and what stays powered
 ### RADIO-1 — a declared network associates with nobody there to type the key
 **GIVEN** a host declaring a Wi-Fi network whose key is a runtime file, booted headless with no
