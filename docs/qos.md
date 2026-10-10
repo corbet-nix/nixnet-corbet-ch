@@ -2,9 +2,12 @@
 
 One uplink carries etcd, database replication, block replication, application traffic and
 backups. Queues form at the narrowest point on the path, and on a VPS that point is the provider's
-per-VM rate limit: a deep FIFO the node cannot see into and cannot reorder. A backup then adds
-hundreds of milliseconds to every etcd round trip. `nixnet.qos` moves the queue onto the node, by
-shaping a little below the real rate, and orders it by declared class.
+per-VM rate limit: a FIFO or a policer the node cannot see into and cannot reorder. Behind a deep
+FIFO a backup adds hundreds of milliseconds to every etcd round trip; behind a policer (the case
+observed on a test VPS: 4.8 Gbit/s sustained, with retransmits in the hundreds of
+thousands once the limit is exceeded) it drops packets at random, critical ones included.
+`nixnet.qos` moves the queue onto the node, by shaping a little below the real rate, and orders it
+by declared class.
 
 ```nix
 {
@@ -83,6 +86,11 @@ or device change, which puts `fq` back; the module's drift timer (QOS-6) then re
 bandwidth manager's own features (pod `egress-bandwidth` limits, EDT pacing for BBR in pods) stop
 working while the shaper is in place. Hence:
 
+- **With IPsec transparent encryption the conflict disappears:** the agent logs `The bandwidth
+  manager cannot be used with IPSec. Disabling the bandwidth manager.` at start and leaves the
+  root qdisc alone (observed: an idle HTB root on a test node survived an agent restart in that mode,
+  while the same node's root was reset to `fq` by a restart with the manager active). The conflict
+  exists for plain VXLAN, native routing and WireGuard datapaths.
 - Leave `bandwidthManager.enabled = false` on shaped nodes unless pods use the
   `egress-bandwidth` annotation. The bandwidth manager is also what writes `net.core.default_qdisc=fq`
   and, with its BBR option, `net.ipv4.tcp_congestion_control=bbr` at run time (they are in no
