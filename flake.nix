@@ -33,6 +33,11 @@
       # separate backend catalogue below.
       nixosModules.bpftune = ./modules/bpftune.nix;
 
+      # Declarative traffic classes on a shaped uplink (and on tunnel devices): the
+      # latency-critical class keeps its latency while bulk traffic saturates the
+      # link. NixOS-only; imports no other nixnet module. See docs/qos.md.
+      nixosModules.qos = ./modules/qos.nix;
+
       # cloudflared-provider: NOT a peer/uplink transport contributor (see
       # its own header comment) -- a standalone resident-daemon health
       # watchdog reusing netbird-provider's drift-check/reprovision

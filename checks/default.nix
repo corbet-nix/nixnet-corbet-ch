@@ -700,6 +700,169 @@ let
         }
       ];
 
+  # ---------------------------------------------------------------------
+  # qos: what the module RENDERS. The behaviour (latency under load, classes on a tunnel) is
+  # proved on booted machines in ./vm; these pin the arithmetic and the text the units run, which
+  # is what a reviewer reads from the build host.
+  # ---------------------------------------------------------------------
+  qosModule = moduleDir + "/qos.nix";
+  qosEval =
+    extra:
+    (evalModules [
+      qosModule
+      {
+        nixnet.qos = {
+          enable = true;
+          uplink = "eth0";
+          rate = lib.mkDefault 1000;
+        };
+      }
+      extra
+    ]).nixnet.qos.rendered;
+  qosHtb = qosEval { };
+  qosCake = qosEval { nixnet.qos.engine = "cake"; };
+  qosTiny = qosEval {
+    nixnet.qos = {
+      rate = 20;
+      memoryLimit = 2;
+    };
+  };
+  qosBig = qosEval { nixnet.qos.rate = 4750; };
+  qosTrust = qosEval { nixnet.qos.dscp.trustIncoming = true; };
+  qosTunnel = qosEval {
+    nixnet.qos = {
+      tunnels.wg0.rate = 400;
+      classes.bulk.match = [
+        {
+          protocol = "udp";
+          sport = [ "20000-30000" ];
+          dst = [
+            "192.0.2.0/24"
+            "2001:db8::/32"
+          ];
+        }
+      ];
+    };
+  };
+  qosCgroup = qosEval {
+    nixnet.qos.classes.bulk.match = [ { cgroup = "system.slice/zfs-send.service"; } ];
+  };
+  has = lib.hasInfix;
+
+  qosResults = [
+    (check "qos/htb-class-ids-follow-priority" (
+      qosHtb.classIds == {
+        control = "1:11";
+        database = "1:12";
+        drbd = "1:13";
+        app = "1:14";
+        bulk = "1:15";
+      }
+    ) "classIds: ${builtins.toJSON qosHtb.classIds}")
+
+    # CAKE selects a tin from the priority's minor number, and a HIGHER tin is served first, so
+    # rank 1 must take the highest minor. Getting this backwards inverts every priority.
+    (check "qos/cake-class-ids-map-onto-the-high-tins" (
+      qosCake.classIds == {
+        control = "1:8";
+        database = "1:7";
+        drbd = "1:6";
+        app = "1:5";
+        bulk = "1:4";
+      }
+    ) "classIds: ${builtins.toJSON qosCake.classIds}")
+
+    (check "qos/shaper-sits-at-95-percent-of-the-measured-rate"
+      (has "htb rate 950000kbit ceil 950000kbit" qosHtb.tc.eth0)
+      qosHtb.tc.eth0
+    )
+
+    (check "qos/guarantees-follow-the-declared-shares" (
+      has "classid 1:11 htb rate 95000kbit" qosHtb.tc.eth0
+      && has "classid 1:12 htb rate 285000kbit" qosHtb.tc.eth0
+    ) qosHtb.tc.eth0)
+
+    (check "qos/lowest-class-is-the-last-prio"
+      (has "classid 1:15 htb rate 95000kbit ceil 950000kbit burst 59375 cburst 59375 prio 4" qosHtb.tc.eth0)
+      qosHtb.tc.eth0
+    )
+
+    (check "qos/cake-renders-diffserv8-and-the-shaped-rate"
+      (has "cake bandwidth 950000kbit diffserv8" qosCake.tc.eth0)
+      qosCake.tc.eth0
+    )
+
+    (check "qos/the-default-class-catches-the-rest" (has "meta priority set 1:14" qosHtb.nft)
+      qosHtb.nft
+    )
+
+    # A tiny node: a 20 Mbit uplink with 2 MiB of packet memory per leaf.
+    (check "qos/tiny-node-memory-limit" (has "memory_limit 2097152" qosTiny.tc.eth0) qosTiny.tc.eth0)
+
+    (check "qos/slow-uplink-limits-the-gso-frame-for-htb" (has "gso_max_size 3028" qosTiny.tc.eth0)
+      qosTiny.tc.eth0
+    )
+
+    (check "qos/fast-uplink-leaves-gso-alone" (!(has "gso_max_size" qosBig.tc.eth0)) qosBig.tc.eth0)
+
+    (check "qos/cake-never-touches-gso" (
+      !(has "gso_max_size"
+        (qosEval {
+          nixnet.qos.engine = "cake";
+          nixnet.qos.rate = 20;
+        }).tc.eth0
+      )
+    ) "CAKE splits GSO itself")
+
+    (check "qos/dscp-stamp-is-per-class-and-ecn-safe" (
+      has "meta priority 1:11 ip dscp set 0x30" qosHtb.nft
+      && has "meta priority 1:12 ip6 dscp set 0x12" qosHtb.nft
+    ) qosHtb.nft)
+
+    (check "qos/incoming-dscp-reset-unless-trusted" (
+      has "meta priority 1:14 ip dscp set 0x0" qosHtb.nft
+      && !(has "meta priority 1:14 ip dscp set" qosTrust.nft)
+    ) qosTrust.nft)
+
+    (check "qos/never-flushes-the-ruleset" (
+      !(has "flush ruleset" qosHtb.nft) && has "delete table inet nixnet-qos" qosHtb.nft
+    ) qosHtb.nft)
+
+    # The socket expression is refused by the kernel outside prerouting/input/output; a cgroup
+    # rule leaking into the forward chain would make the whole table fail to load.
+    (check "qos/cgroup-rules-stay-out-of-the-forward-chain" (
+      let
+        fwd = lib.last (lib.splitString "chain classify_fwd {" qosCgroup.nft);
+        fwdBody = lib.head (lib.splitString "chain stamp {" fwd);
+      in
+      has "socket cgroupv2 level 2 \"system.slice/zfs-send.service\"" qosCgroup.nft
+      && !(has "socket cgroupv2" fwdBody)
+    ) qosCgroup.nft)
+
+    (check "qos/slice-cgroups-are-named-as-systemd-nests-them"
+      (has "level 3 \"nixnet.slice/nixnet-qos.slice/nixnet-qos-bulk.slice\"" qosHtb.nft)
+      qosHtb.nft
+    )
+
+    (check "qos/ports-match-either-direction-and-ranges" (
+      has "tcp dport { 7788-7999 }" qosHtb.nft && has "tcp sport { 7788-7999 }" qosHtb.nft
+    ) qosHtb.nft)
+
+    # A tunnel is shaped on the inner packet with flower filters, one per concrete match and per
+    # IP version; a rule naming IPv4 and IPv6 prefixes gives each family its own filter.
+    (check "qos/tunnel-filters-fan-out-per-family-and-port" (
+      has "tc qdisc replace dev wg0 root handle 1: htb" qosTunnel.tc.wg0
+      && has "protocol ip prio 10 flower ip_proto tcp dst_port 2379 classid 1:11" qosTunnel.tc.wg0
+      && has "protocol ipv6 prio 11 flower ip_proto tcp dst_port 2379 classid 1:11" qosTunnel.tc.wg0
+      && has "protocol ip prio 50 flower ip_proto udp dst_ip 192.0.2.0/24 src_port 20000-30000 classid 1:15" qosTunnel.tc.wg0
+      && has "protocol ipv6 prio 51 flower ip_proto udp dst_ip 2001:db8::/32 src_port 20000-30000 classid 1:15" qosTunnel.tc.wg0
+    ) qosTunnel.tc.wg0)
+
+    (check "qos/tunnel-keeps-its-own-rate" (has "htb rate 400000kbit ceil 400000kbit" qosTunnel.tc.wg0)
+      qosTunnel.tc.wg0
+    )
+  ];
+
   allResults =
     kernelModuleResults
     ++ results
@@ -709,7 +872,8 @@ let
     ++ accessModelResults
     ++ ingressResults
     ++ sourceResults
-    ++ firewallResults;
+    ++ firewallResults
+    ++ qosResults;
 
   failed = builtins.filter (r: !r.ok) allResults;
 
