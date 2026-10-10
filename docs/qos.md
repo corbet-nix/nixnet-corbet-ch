@@ -56,7 +56,7 @@ unclassified traffic to the default class's code point.
 | CPU at 4.56 Gbit/s, 4 TCP streams, 4-vCPU Zen 5 guest (measured) | **70 % of the machine and only 3.7 Gbit/s** with its default GSO splitting; 12 % and 4.35 Gbit/s with `no-split-gso` | **12 %, 4.36 Gbit/s** | not measured | not applicable |
 | CPU at 1 Gbit/s (measured) | 20 % | 7 % | | |
 | Declarative | little to tune | everything is a number | little | pod annotations |
-| Verdict | small nodes and rates below a few hundred Mbit/s (splits GSO there); `no-split-gso` is added automatically from 520 Mbit/s | **the default for big uplinks** | rejected: starvation | **not a QoS-class tool; its reconciler removes the shaper** |
+| Verdict | small nodes and rates below a few hundred Mbit/s (splits GSO there); `no-split-gso` is added automatically from 520 Mbit/s | **the default for big uplinks** | rejected: starvation | **not a QoS-class tool; it re-installs fq at every agent start** |
 
 The cost rows were measured inside two network namespaces joined by a veth pair on a test node, so
 no packet touched the uplink or the CNI: `iperf3 -P 4` for 15 s with the shaper on the sending
@@ -69,10 +69,19 @@ run both against the same bloated bottleneck.
 
 ### Cilium's bandwidth manager and the root qdisc
 
-Cilium's bandwidth manager (`enable-bandwidth-manager`) reconciles the root qdisc of every native
-device to `mq` (or, on a single-queue device, `fq`). If the root is anything else it replaces it.
-There is exactly one root qdisc per device, so **a shaped uplink and the bandwidth manager cannot
-both own it**: whichever reconciles last wins, and the loser's behaviour disappears silently.
+Cilium's bandwidth manager (`enable-bandwidth-manager`) sets the root qdisc of every native device
+to `mq`, or, on a single-queue device, `fq`: `QdiscReplace` to noqueue, then to mq, with an fq root
+as the fallback. It does this from a statedb reconciler registered with no refresh interval, so it
+acts when the agent (re)starts and when the device's row in its devices table changes, **not on a
+timer**. Observed on a test node: the agent log reads `Setting qdisc ... qdisc=fq device=ens18` at
+every agent start, and nothing in between.
+
+There is exactly one root qdisc per device, so a shaped uplink and the bandwidth manager cannot
+both own it. In practice they take turns: the shaper holds the device until the next agent restart
+or device change, which puts `fq` back; the module's drift timer (QOS-6) then re-applies within
+`reconcile.interval` and logs `no longer ours`. Each swap is a short, visible disturbance, and the
+bandwidth manager's own features (pod `egress-bandwidth` limits, EDT pacing for BBR in pods) stop
+working while the shaper is in place. Hence:
 
 - Leave `bandwidthManager.enabled = false` on shaped nodes unless pods use the
   `egress-bandwidth` annotation. The bandwidth manager is also what writes `net.core.default_qdisc=fq`
@@ -81,9 +90,9 @@ both own it**: whichever reconciles last wins, and the loser's behaviour disappe
   `boot.kernel.sysctl."net.ipv4.tcp_congestion_control" = "bbr"` yourself if you want BBR on the
   node (BBR paces itself and needs no `fq`). BBR *inside pods* is a bandwidth-manager feature; check
   what the pod network namespaces inherit before relying on it.
-- If it must stay on, give the uplink to Cilium and shape the tunnel devices only
-  (`classes` still apply there). The module's drift timer (QOS-6) notices a replaced root qdisc
-  within `reconcile.interval` and logs `no longer ours`, so a fight is visible rather than silent.
+- If it must stay on, the drift timer keeps the shaper restored after each agent restart (and
+  you accept the swap), or give the uplink to Cilium and shape the tunnel devices only (`classes`
+  still apply there).
 - Cilium's tc/tcx programs attach to `clsact`/tcx hooks, which live beside the root qdisc, not
   in it; a root HTB/CAKE does not disturb them.
 
@@ -207,9 +216,9 @@ the same run. A 20 Mbit/s bottleneck with a 400 ms FIFO, bulk = two iperf3 strea
 
 | Test | Without nixnet.qos p50 / p99 | With p50 / p90 / p99 | Bulk goodput |
 |---|---|---|---|
-| QOS-1 HTB | 350 ms / 564 ms | 0.8 / 4.0 / 33 ms | 18.4 -> 17.3 Mbit/s |
-| QOS-2 CAKE (bulk by cgroup slice) | 319 ms / 694 ms | 3.0 / 20 / 107 ms | 16.0 -> 14.1 Mbit/s |
-| QOS-3 WireGuard, inner flow | 362 ms / 961 ms | 1.5 / 7.8 / 34 ms | 16.7 -> 14.9 Mbit/s |
+| QOS-1 HTB | 346 ms / 481 ms | 0.8 / 4.1 / 44 ms | 18.0 -> 17.2 Mbit/s |
+| QOS-2 CAKE (bulk by cgroup slice) | 280 ms / 401 ms | 1.2 / 2.7 / 38 ms | 18.3 -> 17.1 Mbit/s |
+| QOS-3 WireGuard, inner flow, tunnel shaped | 362 ms / 961 ms | 1.5 / 7.8 / 34 ms | 16.7 -> 14.9 Mbit/s |
 | QOS-3 VXLAN, label only, inner flow | 360 ms / 765 ms | 10 / 35 / 178 ms (builder load 57) | 16.5 -> 12.9 Mbit/s |
 
 Read the medians, not the tails. The builder these ran on was shared and its load average was 40

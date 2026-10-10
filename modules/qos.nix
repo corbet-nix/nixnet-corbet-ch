@@ -22,8 +22,9 @@
 #   * guess the rate: `rate` has no default. Measure the real sustainable rate (iperf3 between two
 #     of your own nodes, both directions, several streams) and write it down.
 #   * share the root qdisc with another owner. Anything else that replaces the root qdisc of a
-#     shaped device (Cilium's bandwidth manager does) wins the race at its next reconcile; the
-#     drift timer below notices and says so rather than hiding the fight.
+#     shaped device (Cilium's bandwidth manager does, at every agent start) takes the device from
+#     the shaper until the drift timer below puts it back and logs it; docs/qos.md says which of
+#     the two to turn off.
 #   * ingress shaping: the contended resource is the sender's queue; see docs/qos.md.
 {
   config,

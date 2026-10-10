@@ -273,7 +273,7 @@ Not: no silent default for the rate, the one number that must come from a measur
 **GIVEN** the root qdisc of the uplink replaced by something else, or the classification table deleted, **THEN**
 the drift timer restores both within its interval and logs why.
 
-Why: other software owns qdiscs too (a CNI's bandwidth manager replaces the root qdisc of its devices). The
+Why: other software owns qdiscs too (a CNI's bandwidth manager sets its own root qdisc at every agent start). The
 failure is silent -- units green, latency back -- so it must be detected, in the spirit of `FW-4`.
 
 Not: the module does not fight forever against a deliberate stop: a stopped unit is not repaired.
