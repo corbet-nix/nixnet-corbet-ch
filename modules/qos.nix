@@ -280,9 +280,9 @@ let
           ${
             if devices.${dev}.kind == "label" then
               ''
-                seen=$(tc filter show dev ${dev} egress)
-                if ! grep -qE ' pref 40[0-9][0-9] ' <<<"$seen"; then
-                  logger -t nixnet-qos "the class labels on ${dev} are gone (something replaced the egress hook); re-applying"
+                seen=$(tc qdisc show dev ${dev} root)
+                if [[ "$seen" != "qdisc prio 1: "* ]]; then
+                  logger -t nixnet-qos "the class labels on ${dev} are gone (something replaced its root qdisc); re-applying"
                   systemctl restart nixnet-qos-${dev}.service
                 fi
               ''
@@ -640,7 +640,7 @@ in
       ++ lib.optionals (cfg.tunnels != { }) [
         "cls_flower"
         "act_skbedit"
-        "sch_ingress"
+        "sch_prio"
         "cls_matchall"
       ];
 

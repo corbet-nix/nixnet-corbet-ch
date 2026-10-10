@@ -267,7 +267,7 @@ rec {
   flowerLines =
     {
       dev,
-      attach, # "parent 1:" on a qdisc, "egress" on clsact
+      attach, # where the filter hangs, "parent 1:" on the root qdisc
       base,
       rank,
       target,
@@ -317,10 +317,6 @@ rec {
       ) protos
     ) (variants rule);
 
-  # Priorities of the label-only filters on a clsact egress hook. Far from the small numbers a CNI's
-  # own programs use, so deleting ours by number can never touch theirs.
-  labelBase = 4000;
-
   # Everything tc needs for ONE device.
   #
   #   mode = "shape"  a root qdisc (HTB with fq_codel leaves, or CAKE) at `rateKbit`. With
@@ -328,10 +324,13 @@ rec {
   #                   choice on a tunnel device, where netfilter never sees the packet because an
   #                   eBPF datapath redirected it. On the uplink the nft table has already
   #                   labelled the packet, so no filters.
-  #   mode = "label"  no queue at all: flower filters on the clsact egress hook that only set
-  #                   `skb->priority`, so a tunnel that PRESERVES the priority (VXLAN, IPsec)
-  #                   carries the class to the uplink's qdisc. `continue` hands the packet on to
-  #                   whatever else is attached to the hook.
+  #   mode = "label"  no rate: a `prio` root qdisc that only HOLDS the same flower filters, whose
+  #                   action sets `skb->priority` on the inner packet, so a tunnel that PRESERVES the
+  #                   priority (VXLAN, IPsec) carries the class to the uplink's qdisc. It is a
+  #                   qdisc and not a clsact filter on purpose: when a CNI attaches tcx programs to
+  #                   the device, the kernel runs them first and skips legacy tc filters if one
+  #                   returns TC_ACT_OK (measured on Cilium: the device transmitted every packet
+  #                   and the filters matched none), whereas the qdisc comes after that hook.
   mkTc =
     {
       dev,
@@ -413,39 +412,20 @@ rec {
             "tc filter add dev ${dev} parent 1: protocol all prio 9000 matchall action skbedit priority ${id defaultClass}"
       );
 
-      labelDeletes = lib.concatMap (
-        c:
-        map
-          (
-            proto:
-            "tc filter del dev ${dev} egress prio ${
-              toString (filterPrio {
-                base = labelBase;
-                rank = c.rank;
-                inherit proto;
-              })
-            } 2>/dev/null || true"
-          )
-          [
-            "ip"
-            "ipv6"
-          ]
-      ) classes;
-
       labelFilters = [
-        "tc qdisc add dev ${dev} clsact 2>/dev/null || true"
+        "tc qdisc replace dev ${dev} root handle 1: prio bands 2 priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+        "tc filter del dev ${dev} parent 1: 2>/dev/null || true"
       ]
-      ++ labelDeletes
       ++ lib.concatMap (
         c:
         lib.concatMap (
           rule:
           flowerLines {
             inherit dev rule;
-            attach = "egress";
-            base = labelBase;
+            attach = "parent 1:";
+            base = 0;
             rank = c.rank;
-            target = "action skbedit priority ${id c} continue";
+            target = "action skbedit priority ${id c}";
           }
         ) (headerRules c)
       ) classes;
@@ -453,7 +433,7 @@ rec {
     if mode == "label" then
       {
         apply = labelFilters;
-        clear = labelDeletes;
+        clear = [ "tc qdisc del dev ${dev} root 2>/dev/null || true" ];
       }
     else
       {

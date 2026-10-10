@@ -121,8 +121,15 @@ Two ways to treat a tunnel device, chosen by whether the tunnel keeps `skb->prio
 
 | `tunnels.<dev>.rate` | What the module installs | Use for |
 |---|---|---|
-| `null` (label) | flower filters on the `clsact` egress hook that set `skb->priority` on the inner packet; no queue | VXLAN, IPsec: the class rides to the uplink, which queues the encapsulated packet by its inner class, and stamps the outer DSCP from it |
+| `null` (label) | a pass-through `prio` root qdisc that only holds flower filters setting `skb->priority` on the inner packet; no rate | VXLAN, IPsec: the class rides to the uplink, which queues the encapsulated packet by its inner class, and stamps the outer DSCP from it |
 | a number (shape) | a root qdisc on the device at that rate, same classes, and the same priority label | WireGuard: the class cannot reach the uplink, so the classes are honoured before encryption |
+
+The labels live in a qdisc and not in a `clsact` filter on purpose. A CNI that attaches tcx programs
+to the tunnel device (Cilium does, on kernel 6.6 and newer) has them run first, and a tcx program
+that returns `TC_ACT_OK` makes the kernel skip the legacy tc filters of the same hook. Measured on
+Cilium's VXLAN device: the device transmitted every pod packet and `clsact` filters matched none;
+the same filters held by a `prio` qdisc matched all of them, and the encapsulated packets arrived in
+the database class of the uplink.
 
 ### Encapsulated traffic (measured: QOS-4)
 
@@ -200,6 +207,30 @@ default, 2 is plenty at 20 Mbit/s). Below roughly 500 Mbit/s one 64 KiB GSO fram
 HTB class for many milliseconds, so the module lowers the device's `gso_max_size` automatically
 (`gsoMaxSize`; 65536 disables); CAKE splits GSO packets itself and needs no help. On a 1 GB node
 prefer `engine = "cake"` with `memoryLimit = 2`.
+
+### Measured on a real 4.8 Gbit/s VPS link
+
+Three machines of one class, one TCP flow set from A to B (`iperf3 -P 4`, 34 s), a request/response
+probe against etcd on A (`etcdctl put`, 20 per second, client start-up included in every sample) and,
+on the same link, a single-client pgbench against a Postgres pod across the VXLAN overlay. The rate
+was first measured: 4.54 Gbit/s with one stream, 4.83 with four or eight, 4.81 in reverse, with
+about 74 000 retransmits per 10 s once the limit is exceeded (a policer, not a deep FIFO).
+
+| Shaper on A's uplink | etcd put p50 / p90 / p99 / max | Bulk goodput | Bulk retransmits |
+|---|---|---|---|
+| none (the host's fq root, BBR) | 19.4 / 24.7 / 34.2 / 96.9 ms | 4.82 Gbit/s | 285 486 |
+| HTB + fq_codel at 4.56 Gbit/s | 19.0 / 26.0 / 34.3 / 42.7 ms | 4.26 Gbit/s | 5 499 |
+| CAKE, `no-split-gso`, 4.56 Gbit/s | 17.7 / 21.3 / 28.9 / 35.2 ms | 4.33 Gbit/s | 4 829 |
+
+An idle etcd answers in 15.8 / 22.3 / 31.5 ms in the same probe, so on this link, with fq and BBR
+already isolating flows, saturating bulk costs the critical flow almost nothing. What the shaper
+buys here is the tail (maximum 97 ms down to 35-43 ms), 98 percent fewer retransmits, and a
+guarantee that does not depend on the critical flow being sparse. Its price is the headroom: 12
+percent of the bulk goodput. An unresponsive UDP flood did not change the picture because a
+four-vCPU sender cannot push iperf3 UDP past 3.8 Gbit/s, below the provider's limit. With the pod
+probe, the database class's labelled VXLAN packets and 4.8 Gbit/s of host bulk, pgbench measured
+0.96 ms average (p99 2.5 ms, max 213 ms) without the module and 0.91 ms (p99 2.6 ms, max 15 ms) with
+it, and the uplink's database class carried the pod traffic.
 
 ## Limits
 

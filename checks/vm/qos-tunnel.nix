@@ -151,7 +151,8 @@ in
             m.succeed(f"ip link add vx0 type vxlan id 10 local {me} remote {peer} dstport 4789")
             m.succeed(f"ip addr add 10.8.0.{idx}/24 dev vx0 && ip link set vx0 up")
         client.wait_for_unit("nixnet-qos-vx0.service")
-        client.succeed("tc filter show dev vx0 egress | grep -q 'pref 4010'")
+        client.succeed("tc qdisc show dev vx0 root | grep -q '^qdisc prio 1: '")
+        client.succeed("tc filter show dev vx0 parent 1: | grep -q flower")
         client.succeed("ping -c2 -W5 10.8.0.2")
 
         def class_packets(minor):
