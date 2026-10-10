@@ -639,6 +639,23 @@ you can read and the copy with no key in it.
 
 ## Options reference
 
+`nixnet.qos` (`modules/qos.nix`, NixOS only; design in [`docs/qos.md`](docs/qos.md)):
+
+- `enable`, `uplink` (the shaped device), `rate` (the MEASURED sustainable egress rate in Mbit/s;
+  **no default**, enabling without it is refused), `shaperPercent` (95).
+- `engine` — `"htb"` (HTB + fq_codel leaves, the default) or `"cake"` (diffserv8).
+- `classes.<name>.{priority,share,dscp,match,description}` — `priority` 1 is served first and is
+  unique; `share` is the guaranteed percentage (HTB); `match` is a list of rules, each an AND of
+  `protocol`, `ports` (either direction) / `dport` / `sport`, `src`, `dst`, `cgroup`, `mark`.
+  `defaults.enable` declares the five fleet classes (control, database, drbd, app, bulk);
+  `defaultClass` names the class of everything unclaimed.
+- `slices.enable` — a `nixnet-qos-<class>.slice` per class; membership beats any port rule.
+- `tunnels.<device>.rate` — `null` labels the inner packets (VXLAN, IPsec), a number shapes the
+  device (WireGuard).
+- `dscp.{stamp,trustIncoming}`, `rttMs` (40), `memoryLimit` (MiB, 8), `gsoMaxSize`, `leafArgs`,
+  `cakeArgs`, `table`, `reconcile.{enable,interval}`.
+- `rendered` (read-only) — the exact nft and tc text the units run.
+
 `nixnet.*` (`modules/core.nix`):
 
 - `enable` — turn the engine on.

@@ -255,11 +255,21 @@ rec {
   # ── tc ────────────────────────────────────────────────────────────────────────────────────────
   # One flower filter per concrete match. Flower takes one value per key, so lists fan out here.
   # A tc priority belongs to ONE protocol ("Protocol mismatch for filter with specified priority"),
-  # so a class's IPv4 filters take prio 10*rank and its IPv6 filters 10*rank+1.
+  # so a class's IPv4 filters take prio base+10*rank and its IPv6 filters base+10*rank+1.
+  filterPrio =
+    {
+      base,
+      rank,
+      proto,
+    }:
+    base + rank * 10 + (if proto == "ipv6" then 1 else 0);
+
   flowerLines =
     {
       dev,
-      prio,
+      attach, # "parent 1:" on a qdisc, "egress" on clsact
+      base,
+      rank,
       target,
       rule,
     }:
@@ -289,8 +299,10 @@ rec {
               sp:
               map (
                 dp:
-                "tc filter add dev ${dev} parent 1: protocol ${proto} prio ${
-                  toString (prio * 10 + (if proto == "ipv6" then 1 else 0))
+                "tc filter add dev ${dev} ${attach} protocol ${proto} prio ${
+                  toString (filterPrio {
+                    inherit base rank proto;
+                  })
                 } flower "
                 + (one "ip_proto" v.protocol)
                 + (one "src_ip" s)
@@ -305,18 +317,32 @@ rec {
       ) protos
     ) (variants rule);
 
-  # Everything tc needs for ONE shaped device. `classify` installs flower filters for header-only
-  # rules (the right choice on a tunnel device, where netfilter never sees the packet because an
-  # eBPF datapath redirected it); on the uplink the nft table has already labelled the packet.
+  # Priorities of the label-only filters on a clsact egress hook. Far from the small numbers a CNI's
+  # own programs use, so deleting ours by number can never touch theirs.
+  labelBase = 4000;
+
+  # Everything tc needs for ONE device.
+  #
+  #   mode = "shape"  a root qdisc (HTB with fq_codel leaves, or CAKE) at `rateKbit`. With
+  #                   `classify` it also carries flower filters for header-only rules -- the right
+  #                   choice on a tunnel device, where netfilter never sees the packet because an
+  #                   eBPF datapath redirected it. On the uplink the nft table has already
+  #                   labelled the packet, so no filters.
+  #   mode = "label"  no queue at all: flower filters on the clsact egress hook that only set
+  #                   `skb->priority`, so a tunnel that PRESERVES the priority (VXLAN, IPsec)
+  #                   carries the class to the uplink's qdisc. `continue` hands the packet on to
+  #                   whatever else is attached to the hook.
   mkTc =
     {
       dev,
       engine,
+      mode, # "shape" or "label"
       rateKbit,
       classes, # ranked
       defaultClass, # ranked entry
-      classify, # bool
+      classify, # bool, shape mode only
       memoryBytes,
+      rttMs,
       leafArgs,
       cakeArgs,
       gsoMax, # null or bytes
@@ -326,6 +352,7 @@ rec {
       burst = maxInt 6000 (rateBps / 2000); # half a millisecond of the shaped rate, four packets at least
       id = c: classId engine c.rank;
       minor = c: hex (classMinor engine c.rank);
+      headerRules = c: lib.filter (r: !(needsNetfilter r)) c.match;
 
       gso = lib.optionals (gsoMax != null) [
         # The previous value is kept under /run so the unit's stop restores exactly it.
@@ -342,16 +369,31 @@ rec {
         "tc class replace dev ${dev} parent 1:1 classid ${id c} htb rate ${
           toString (maxInt 8 (rateKbit * c.share / 100))
         }kbit ceil ${toString rateKbit}kbit burst ${toString burst} cburst ${toString burst} prio ${toString (c.priority - 1)} quantum 60000"
-        "tc qdisc replace dev ${dev} parent ${id c} handle ${minor c}: fq_codel limit 4096 memory_limit ${toString memoryBytes} ecn ${leafArgs}"
+        "tc qdisc replace dev ${dev} parent ${id c} handle ${minor c}: fq_codel limit 4096 memory_limit ${toString memoryBytes} target ${toString (rttMs * 50)}us interval ${toString rttMs}ms ecn ${leafArgs}"
       ]) classes;
 
+      # CAKE splits every GSO frame into MTU-sized packets so that flow queueing sees real packets.
+      # Measured on a 4-vCPU Zen 5 guest at 4.56 Gbit/s, that costs 70 percent of the machine and
+      # tops out at 3.7 Gbit/s; without it the same shaper holds 4.35 Gbit/s at 12 percent. Where a
+      # whole 64 KiB frame takes about a millisecond or less on the wire the split buys nothing.
+      cakeSplit = if rateKbit >= 520000 then "no-split-gso" else "";
+
       cake = [
-        "tc qdisc replace dev ${dev} root handle 1: cake bandwidth ${toString rateKbit}kbit diffserv8 memlimit ${toString memoryBytes} ${cakeArgs}"
+        "tc qdisc replace dev ${dev} root handle 1: cake bandwidth ${toString rateKbit}kbit diffserv8 rtt ${toString rttMs}ms memlimit ${toString memoryBytes} ${cakeSplit} ${cakeArgs}"
       ];
 
-      target = c: if engine == "cake" then "action skbedit priority ${id c}" else "classid ${id c}";
+      # HTB looks at `skb->priority` BEFORE it runs its filters, so a filter that sets the priority
+      # cannot also select the class for the packet in hand: it names the class with `classid` and
+      # sets the priority as well, for whatever the tunnel does with it afterwards. CAKE runs its
+      # filters first and then reads the priority, so the action alone does both.
+      shapeTarget =
+        c:
+        if engine == "cake" then
+          "action skbedit priority ${id c}"
+        else
+          "classid ${id c} action skbedit priority ${id c}";
 
-      filters = lib.optionals classify (
+      shapeFilters = lib.optionals classify (
         [ "tc filter del dev ${dev} parent 1: 2>/dev/null || true" ]
         ++ lib.concatMap (
           c:
@@ -359,29 +401,74 @@ rec {
             rule:
             flowerLines {
               inherit dev rule;
-              prio = c.rank;
-              target = target c;
+              attach = "parent 1:";
+              base = 0;
+              rank = c.rank;
+              target = shapeTarget c;
             }
-          ) c.match
+          ) (headerRules c)
         ) classes
         ++
           lib.optional (engine == "cake")
             "tc filter add dev ${dev} parent 1: protocol all prio 9000 matchall action skbedit priority ${id defaultClass}"
       );
-    in
-    {
-      apply = gso ++ (if engine == "cake" then cake else htb) ++ filters;
-      clear = [
-        "tc qdisc del dev ${dev} root 2>/dev/null || true"
+
+      labelDeletes = lib.concatMap (
+        c:
+        map
+          (
+            proto:
+            "tc filter del dev ${dev} egress prio ${
+              toString (filterPrio {
+                base = labelBase;
+                rank = c.rank;
+                inherit proto;
+              })
+            } 2>/dev/null || true"
+          )
+          [
+            "ip"
+            "ipv6"
+          ]
+      ) classes;
+
+      labelFilters = [
+        "tc qdisc add dev ${dev} clsact 2>/dev/null || true"
       ]
-      ++ lib.optional (gsoMax != null) ''
-        if [ -s /run/nixnet-qos/${dev}.gso ]; then
-          g=$(cat /run/nixnet-qos/${dev}.gso)
-          ip link set dev ${dev} gso_max_size "$g" gso_ipv4_max_size "$g" 2>/dev/null || true
-          rm -f /run/nixnet-qos/${dev}.gso
-        fi
-      '';
-    };
+      ++ labelDeletes
+      ++ lib.concatMap (
+        c:
+        lib.concatMap (
+          rule:
+          flowerLines {
+            inherit dev rule;
+            attach = "egress";
+            base = labelBase;
+            rank = c.rank;
+            target = "action skbedit priority ${id c} continue";
+          }
+        ) (headerRules c)
+      ) classes;
+    in
+    if mode == "label" then
+      {
+        apply = labelFilters;
+        clear = labelDeletes;
+      }
+    else
+      {
+        apply = gso ++ (if engine == "cake" then cake else htb) ++ shapeFilters;
+        clear = [
+          "tc qdisc del dev ${dev} root 2>/dev/null || true"
+        ]
+        ++ lib.optional (gsoMax != null) ''
+          if [ -s /run/nixnet-qos/${dev}.gso ]; then
+            g=$(cat /run/nixnet-qos/${dev}.gso)
+            ip link set dev ${dev} gso_max_size "$g" gso_ipv4_max_size "$g" 2>/dev/null || true
+            rm -f /run/nixnet-qos/${dev}.gso
+          fi
+        '';
+      };
 
   # The segment size at which one super-packet takes about a millisecond at the shaped rate. HTB
   # (unlike CAKE, which splits GSO) charges a super-packet to its class in one piece, so at low

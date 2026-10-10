@@ -15,7 +15,8 @@ shaping a little below the real rate, and orders it by declared class.
     uplink = "ens18";
     rate = 4750; # Mbit/s -- MEASURED, no default (see "Measuring the rate")
     classes.bulk.match = [ { protocol = "tcp"; dport = [ 873 ]; } ];
-    tunnels.cilium_wg0.rate = 3000; # shape the inner packets of an overlay too
+    tunnels.cilium_vxlan = { };       # label inner packets: VXLAN and IPsec keep the class
+    tunnels.cilium_wg0.rate = 3000;   # WireGuard clears it: shape the inner packets instead
   };
 
   # A backup service says what it is by where it lives:
@@ -49,12 +50,19 @@ unclassified traffic to the default class's code point.
 
 | | CAKE (diffserv8) | HTB + fq_codel leaves | fq_codel + prio bands | Cilium bandwidth manager (EDT + fq) |
 |---|---|---|---|---|
-| Classes | 8 tins, fixed thresholds, priority by tin index | any number, numeric guarantees, strict priority between borrowers | strict bands, no guarantees: a busy band starves the rest | none: it rate-limits pods; fq has 3 bands keyed on `skb->priority` |
+| Classes | 8 tins, fixed thresholds (tin n gets (7/8)^(7-n) of the rate), priority by tin index | any number, numeric guarantees, strict priority between borrowers | strict bands, no guarantees: a busy band starves the rest | none: it rate-limits pods; fq has 3 bands keyed on `skb->priority` |
 | Shaper | built in | built in | none (needs tbf underneath) | per-pod egress limits only |
 | Flow fairness and AQM | per-flow and per-host, ack-filter | per-flow in each leaf, CoDel | per-flow in each band | per-flow pacing, no AQM |
-| Cost at 4-5 Gbit/s | highest: splits every GSO packet, one lock | low: GSO packets are charged whole | low | low |
+| CPU at 4.56 Gbit/s, 4 TCP streams, 4-vCPU Zen 5 guest (measured) | **70 % of the machine and only 3.7 Gbit/s** with its default GSO splitting; 12 % and 4.35 Gbit/s with `no-split-gso` | **12 %, 4.36 Gbit/s** | not measured | not applicable |
+| CPU at 1 Gbit/s (measured) | 20 % | 7 % | | |
 | Declarative | little to tune | everything is a number | little | pod annotations |
-| Verdict | **small nodes and rates below a few hundred Mbit/s** | **the default for big uplinks** | rejected: starvation | **not a QoS-class tool; conflicts with the shaper** |
+| Verdict | small nodes and rates below a few hundred Mbit/s (splits GSO there); `no-split-gso` is added automatically from 520 Mbit/s | **the default for big uplinks** | rejected: starvation | **not a QoS-class tool; its reconciler removes the shaper** |
+
+The cost rows were measured inside two network namespaces joined by a veth pair on a test node, so
+no packet touched the uplink or the CNI: `iperf3 -P 4` for 15 s with the shaper on the sending
+veth. Without any shaper the same pair moved 256 Gbit/s and used 98 % of the machine, so the
+figures above are the qdisc's own cost. CAKE's splitting of GSO frames is what makes it expensive:
+at these rates a whole 64 KiB frame takes about 0.1 ms on the wire, so splitting buys no latency.
 
 `engine = "htb"` is the default; `engine = "cake"` is one option away. The VM tests (QOS-1, QOS-2)
 run both against the same bloated bottleneck.
@@ -85,11 +93,19 @@ both own it**: whichever reconciles last wins, and the loser's behaviour disappe
 |---|---|
 | Locally generated, including every tunnel's outer packet | nftables `output` hook, own table `inet nixnet-qos`, never a ruleset flush. Ports, prefixes, mark, **cgroup/slice** |
 | Merely forwarded by this host | nftables `forward` hook, header rules only |
-| Redirected straight into a tunnel device by an eBPF datapath (pod traffic) | **never reaches netfilter**: a qdisc on the tunnel device with tc `flower` filters sees the inner packet |
+| Redirected straight into a tunnel device by an eBPF datapath (pod traffic) | **never reaches netfilter**: tc `flower` filters on the tunnel device see the inner packet (`tunnels.<dev>`) |
 
 The socket expression (cgroup) is valid in `output` but not `forward`/`postrouting`; the kernel
 refuses the whole table if a cgroup rule is reachable from a forward chain, so the module keeps
-two chains.
+two chains. A packet that already carries one of the module's class ids (an application using
+`SO_PRIORITY`, or the outer pass of a tunnel that preserves the priority) is left alone.
+
+Two ways to treat a tunnel device, chosen by whether the tunnel keeps `skb->priority`:
+
+| `tunnels.<dev>.rate` | What the module installs | Use for |
+|---|---|---|
+| `null` (label) | flower filters on the `clsact` egress hook that set `skb->priority` on the inner packet; no queue | VXLAN, IPsec: the class rides to the uplink, which queues the encapsulated packet by its inner class, and stamps the outer DSCP from it |
+| a number (shape) | a root qdisc on the device at that rate, same classes, and the same priority label | WireGuard: the class cannot reach the uplink, so the classes are honoured before encryption |
 
 ### Encapsulated traffic (measured: QOS-4)
 
@@ -127,8 +143,10 @@ Consequences:
 | app | CS0 (0) | best effort |
 | bulk | LE (1) | RFC 8622 lower effort; also what CAKE puts in its background tin |
 
-The code points are stamped on what netfilter sees. They are not a promise that the provider
-honours them, and they are not the scheduling key.
+The code points are stamped on what netfilter sees, which includes the OUTER packet of a VXLAN
+tunnel whose inner packets were labelled (VXLAN does not copy a DSCP by default, so this is how the
+outer header gets one). They are not a promise that the provider honours them, and they are not the
+scheduling key.
 
 ### Ingress
 
@@ -152,13 +170,19 @@ iperf3 -c <peer> -P 4 -t 30 && iperf3 -c <peer> -P 4 -t 30 -R
 The shaper runs at `shaperPercent` (95) of that. Too high and the provider's FIFO fills again; too
 low and capacity is wasted. Re-measure when the provider changes the plan.
 
-### Small nodes
+### AQM timing and small nodes
+
+`rttMs` (40) is the round trip the AQM is tuned for: the fq_codel interval (CAKE's `rtt`) with the
+target at 5 percent of it. The kernel default (100 ms interval, 5 ms target) lets a standing queue
+of several milliseconds build in the bulk class, and in the VM tests that standing queue is what
+shows up as a long p99 for the critical flow behind the shaper. Raise `rttMs` for a path with a long
+round trip.
 
 An HTB class costs a few hundred bytes and an fq_codel leaf is bounded by `memoryLimit` (MiB, 8 by
 default, 2 is plenty at 20 Mbit/s). Below roughly 500 Mbit/s one 64 KiB GSO frame would hold an
 HTB class for many milliseconds, so the module lowers the device's `gso_max_size` automatically
-(`gsoMaxSize`); CAKE splits GSO packets itself and needs no help. On a 1 GB node prefer
-`engine = "cake"` with `memoryLimit = 2`.
+(`gsoMaxSize`; 65536 disables); CAKE splits GSO packets itself and needs no help. On a 1 GB node
+prefer `engine = "cake"` with `memoryLimit = 2`.
 
 ## Limits
 
@@ -177,5 +201,33 @@ HTB class for many milliseconds, so the module lowers the device's `gso_max_size
 
 `BEHAVIORS.md` ids `QOS-1` to `QOS-6`; the NixOS tests in `checks/vm/qos-*.nix` run on every
 `nix flake check`. Each latency test boots a client, a router whose egress is a deliberately bloated
-token bucket (the provider), and a server, and measures a request/response flow's p99 with and
-without the module under the same load.
+token bucket (the provider), and a server, and measures a request/response flow (one byte, 20 ms
+apart, over an established connection) with and without the module under the same bulk load, in
+the same run. A 20 Mbit/s bottleneck with a 400 ms FIFO, bulk = two iperf3 streams:
+
+| Test | Without nixnet.qos p50 / p99 | With p50 / p90 / p99 | Bulk goodput |
+|---|---|---|---|
+| QOS-1 HTB | 350 ms / 564 ms | 0.8 / 4.0 / 33 ms | 18.4 -> 17.3 Mbit/s |
+| QOS-2 CAKE (bulk by cgroup slice) | 319 ms / 694 ms | 3.0 / 20 / 107 ms | 16.0 -> 14.1 Mbit/s |
+| QOS-3 WireGuard, inner flow | 362 ms / 961 ms | 1.5 / 7.8 / 34 ms | 16.7 -> 14.9 Mbit/s |
+| QOS-3 VXLAN, label only, inner flow | 360 ms / 765 ms | 10 / 35 / 178 ms (builder load 57) | 16.5 -> 12.9 Mbit/s |
+
+Read the medians, not the tails. The builder these ran on was shared and its load average was 40
+to 57 during the runs, so p90 and p99 are statements about the builder: the same configuration
+measured 3.8 to 77 ms at p99 across repeats. The medians were stable (HTB 0.6 to 0.9 ms, CAKE 0.9
+to 3 ms) and 100 to 400 times below the baseline. The tests therefore assert ratios against the
+baseline measured in the same run, never absolute tails.
+
+What the repeats did show:
+
+- **AQM parameters matter more than the engine.** With the kernel default fq_codel timing (5 ms
+  target, 100 ms interval) the bulk class kept a standing queue and HTB's p99 for the critical flow
+  was 23 to 72 ms in three repeats; with target 2 ms and interval 40 ms (`rttMs = 40`) it was 4.6,
+  5.4 and 58 ms, and p90 stayed at 0.9 to 1.4 ms.
+- **Classes beat AQM alone.** A single fq_codel behind the shaper, or CAKE `besteffort`, gives the
+  critical flow p50 1.5 to 2.7 ms and p90 7 to 12 ms; the same machine with classes gives p50 0.6
+  to 0.9 ms and p90 0.9 to 4 ms. The AQM does most of the work against the 400 ms FIFO; the classes
+  buy a further order of magnitude at p90 and a guarantee that does not depend on the flow being
+  sparse.
+- **A pfifo for the control leaf is worse than fq_codel** (p90 7.3 ms against 2.9), because a
+  burst of control traffic then queues behind itself.

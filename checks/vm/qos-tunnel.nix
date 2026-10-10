@@ -9,6 +9,12 @@
 #   uplink     the uplink is shaped and classified, the tunnel device is not
 #   tunnel     the tunnel device is shaped too, with the same classes on the inner packet
 # A second critical flow runs on the node network (outside the tunnel) during every phase.
+#
+# Then the same again through a VXLAN device, which PRESERVES skb->priority (QOS-4): there the
+# tunnel needs no queue of its own, only a label. `tunnels.vx0` has no rate, so the module installs
+# flower filters that set the priority on the inner packet and the uplink queues the encapsulated
+# packet by its inner class. The device is created after boot, which also proves the shaper unit
+# follows a device that appears late.
 { pkgs }:
 
 let
@@ -70,6 +76,7 @@ in
               rate = c.providerRateMbit;
               # The tunnel's budget: the uplink's shaped rate minus WireGuard's framing.
               tunnels.wg0.rate = 17;
+              tunnels.vx0 = { }; # label only
               classes.bulk.match = [
                 {
                   protocol = "tcp";
@@ -135,6 +142,46 @@ in
         print(client.succeed("tc -s class show dev eth1"))
         for k, v in (("baseline", base), ("uplink", upl), ("tunnel", tun)):
             print(f"QOSSUMMARY tunnel {k}: inner p99={v['inner']['p99']:.1f}ms outer p99={v['outer']['p99']:.1f}ms bulk={v['bulk_mbit']:.1f}Mbit")
+
+        # ---- VXLAN: the class rides the preserved priority; the tunnel needs a label, not a queue.
+        for m, me, peer, idx in (
+            (client, "${c.addr.client}", "${c.addr.server}", 1),
+            (server, "${c.addr.server}", "${c.addr.client}", 2),
+        ):
+            m.succeed(f"ip link add vx0 type vxlan id 10 local {me} remote {peer} dstport 4789")
+            m.succeed(f"ip addr add 10.8.0.{idx}/24 dev vx0 && ip link set vx0 up")
+        client.wait_for_unit("nixnet-qos-vx0.service")
+        client.succeed("tc filter show dev vx0 egress | grep -q 'pref 4010'")
+        client.succeed("ping -c2 -W5 10.8.0.2")
+
+        def class_packets(minor):
+            lines = client.succeed("tc -s class show dev eth1").splitlines()
+            for i, line in enumerate(lines):
+                if line.startswith(f"class htb 1:{minor} "):
+                    return int(lines[i + 1].split()[3])
+            raise Exception(f"no class 1:{minor}")
+
+        def vxlan(label):
+            return phase_dual(label, dst="10.8.0.2", inner_probe="10.8.0.2", outer_probe="${c.addr.server}")
+
+        client.succeed("systemctl stop nixnet-qos-wg0.service nixnet-qos-vx0.service nixnet-qos-eth1.service nixnet-qos-classify.service")
+        vbase = vxlan("vxlan-baseline")
+        client.succeed("systemctl start nixnet-qos-classify.service nixnet-qos-eth1.service")
+        vupl = vxlan("vxlan-uplink")
+        client.succeed("systemctl start nixnet-qos-vx0.service")
+        before = class_packets(11)
+        vlab = vxlan("vxlan-label")
+        # The inner probe's packets reached the uplink already carrying the control class: the
+        # uplink's control class counted them although no port rule names a VXLAN packet.
+        assert class_packets(11) - before > 200, "the inner class did not reach the uplink"
+
+        for k, v in (("baseline", vbase), ("uplink", vupl), ("label", vlab)):
+            print(f"QOSSUMMARY vxlan {k}: inner p99={v['inner']['p99']:.1f}ms outer p99={v['outer']['p99']:.1f}ms bulk={v['bulk_mbit']:.1f}Mbit")
+
+        for flow in ("inner", "outer"):
+            assert vlab[flow]["p50"] * 5 < vbase[flow]["p50"], f"vxlan {flow} median not 5x better: {vbase} vs {vlab}"
+            assert vlab[flow]["p99"] * 2 < vbase[flow]["p99"], f"vxlan {flow} p99 not 2x better: {vbase} vs {vlab}"
+        assert vlab["bulk_mbit"] > 8, f"bulk was strangled: {vlab}"
 
         assert base["inner"]["p99"] > 100, f"baseline never bloated: {base}"
         # Relative to the baseline of the same run (see qos-htb-latency.nix for why).

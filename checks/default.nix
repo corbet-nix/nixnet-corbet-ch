@@ -787,6 +787,18 @@ let
       qosHtb.tc.eth0
     )
 
+    # The 4.56 Gbit CAKE shaper must not split GSO frames (70 percent CPU, 3.7 Gbit/s measured);
+    # a slow one must keep splitting (a 64 KiB frame at 20 Mbit/s holds the link for 26 ms).
+    (check "qos/cake-splits-gso-only-where-it-pays" (
+      has "no-split-gso" qosCake.tc.eth0
+      && !(has "no-split-gso"
+        (qosEval {
+          nixnet.qos.engine = "cake";
+          nixnet.qos.rate = 20;
+        }).tc.eth0
+      )
+    ) qosCake.tc.eth0)
+
     (check "qos/cake-renders-diffserv8-and-the-shaped-rate"
       (has "cake bandwidth 950000kbit diffserv8" qosCake.tc.eth0)
       qosCake.tc.eth0

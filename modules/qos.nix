@@ -10,12 +10,13 @@
 # WHAT IT DOES
 #   * ranks a handful of declared CLASSES (etcd/k3s control, database replication, DRBD, apps,
 #     bulk) and labels every packet leaving the uplink with one of them (nftables, own table, never
-#     a ruleset flush);
+#     a ruleset flush; cgroup slices are the declarative handle for "this service is bulk");
 #   * shapes the uplink to a little below its MEASURED rate with HTB + fq_codel leaves, or CAKE, so
-#     the queue forms HERE, where classes are honoured, and not in the provider's deep FIFO;
-#   * optionally shapes tunnel devices (WireGuard, Cilium's cilium_wg0, VXLAN) on the INNER packet,
-#     because a tunnel hides the class from the uplink: WireGuard clears skb->priority and the mark
-#     and copies only ECN to the outer header (see docs/qos.md for the measured table).
+#     the queue forms HERE, where classes are honoured, and not in the provider's FIFO or policer;
+#   * treats tunnel devices according to what the tunnel keeps. VXLAN and IPsec keep
+#     skb->priority, so the inner packet only needs a LABEL (`tunnels.<dev> = { }`); WireGuard
+#     clears the priority, the mark and the DSCP (measured, QOS-4), so its device is SHAPED on the
+#     inner packet (`tunnels.<dev>.rate`). docs/qos.md has the table.
 #
 # WHAT IT DELIBERATELY DOES NOT DO
 #   * guess the rate: `rate` has no default. Measure the real sustainable rate (iperf3 between two
@@ -144,11 +145,18 @@ let
 
   tunnelType = lib.types.submodule {
     options.rate = lib.mkOption {
-      type = lib.types.ints.positive;
+      type = lib.types.nullOr lib.types.ints.positive;
+      default = null;
       description = ''
-        Mbit/s this tunnel device may carry, used as written. Size it below the uplink's shaped
-        rate minus the encapsulation overhead (about 4% for WireGuard) so the inner queue, where
-        the classes are honoured, is the one that fills.
+        null: LABEL the device. Header-only rules set `skb->priority` on the inner packet and nothing
+        else, so a tunnel that preserves the priority (VXLAN, IPsec) carries the class to the uplink,
+        which then queues the encapsulated packet by its inner class. No queue is added.
+
+        A number: SHAPE the device at this many Mbit/s, used as written, with the same classes on
+        the inner packet. Needed for WireGuard, which clears the priority, the mark and the DSCP
+        (QOS-4), so the uplink can never see the inner class. Size it below the uplink's shaped rate
+        minus the encapsulation overhead (about 4% for WireGuard), so the inner queue, where the
+        classes are honoured, is the one that fills.
       '';
     };
   };
@@ -173,17 +181,19 @@ let
       cfg.gsoMaxSize;
 
   tcFor =
-    dev: kbit: classify:
+    dev: kbit: classify: mode:
     q.mkTc {
       inherit
         dev
         classify
+        mode
         memoryBytes
         defaultClass
         ;
       inherit (cfg) engine;
       rateKbit = kbit;
       classes = ranked;
+      rttMs = cfg.rttMs;
       leafArgs = cfg.leafArgs;
       cakeArgs = cfg.cakeArgs;
       gsoMax = gsoFor kbit;
@@ -194,9 +204,17 @@ let
       { }
     else
       {
-        ${cfg.uplink} = tcFor cfg.uplink uplinkKbit false;
+        ${cfg.uplink} = tcFor cfg.uplink uplinkKbit false "shape" // {
+          kind = "shape";
+        };
       }
-      // lib.mapAttrs (dev: t: tcFor dev (t.rate * 1000) true) cfg.tunnels;
+      // lib.mapAttrs (
+        dev: t:
+        if t.rate == null then
+          tcFor dev 0 true "label" // { kind = "label"; }
+        else
+          tcFor dev (t.rate * 1000) true "shape" // { kind = "shape"; }
+      ) cfg.tunnels;
 
   nftText = q.mkNft {
     inherit (cfg) table engine;
@@ -258,11 +276,24 @@ let
 
       ${lib.concatMapStringsSep "\n" (dev: ''
         if active nixnet-qos-${dev}.service && ip link show dev ${dev} >/dev/null 2>&1; then
-          root=$(tc qdisc show dev ${dev} root)
-          if [[ "$root" != "qdisc ${cfg.engine} 1: "* ]]; then
-            logger -t nixnet-qos "root qdisc of ${dev} is no longer ours (something replaced it); re-applying"
-            systemctl restart nixnet-qos-${dev}.service
-          fi
+          ${
+            if devices.${dev}.kind == "label" then
+              ''
+                seen=$(tc filter show dev ${dev} egress)
+                if ! grep -qE ' pref 40[0-9][0-9] ' <<<"$seen"; then
+                  logger -t nixnet-qos "the class labels on ${dev} are gone (something replaced the egress hook); re-applying"
+                  systemctl restart nixnet-qos-${dev}.service
+                fi
+              ''
+            else
+              ''
+                root=$(tc qdisc show dev ${dev} root)
+                if [[ "$root" != "qdisc ${cfg.engine} 1: "* ]]; then
+                  logger -t nixnet-qos "root qdisc of ${dev} is no longer ours (something replaced it); re-applying"
+                  systemctl restart nixnet-qos-${dev}.service
+                fi
+              ''
+          }
         fi
       '') (lib.attrNames devices)}
     '';
@@ -338,8 +369,9 @@ in
         `htb`: HTB with an fq_codel leaf per class. Numeric guarantees, strict priority between
         classes, and cheap at multi-gigabit rates because it does not split GSO packets.
         `cake`: one CAKE instance in diffserv8 mode. No filters, per-host fairness and a built-in
-        AQM, but fixed tin thresholds and a higher per-packet cost; the better choice below a few
-        hundred Mbit/s and on small nodes.
+        AQM, but fixed tin thresholds. It splits GSO frames, which costs about six times the CPU
+        of HTB at 4.5 Gbit/s (measured), so from 520 Mbit/s the module adds `no-split-gso`; the
+        better choice below a few hundred Mbit/s and on small nodes.
       '';
     };
 
@@ -424,6 +456,17 @@ in
         default = false;
         description = "Leave the DSCP of default-class packets alone instead of resetting it to the default class's code point.";
       };
+    };
+
+    rttMs = lib.mkOption {
+      type = lib.types.ints.between 1 1000;
+      default = 40;
+      description = ''
+        The round-trip time the AQM is tuned for, in milliseconds: the fq_codel interval (CAKE's
+        `rtt`), with the target at 5 percent of it. The kernel default of 100 ms suits the open
+        internet; a fleet whose critical flows cross a datacentre, and whose bulk flows reach a few
+        tens of milliseconds, queues far less with 40. Raise it for a path with a long round trip.
+      '';
     };
 
     memoryLimit = lib.mkOption {
@@ -593,13 +636,12 @@ in
         (if cfg.engine == "cake" then "sch_cake" else "sch_htb")
       ]
       ++ lib.optional (cfg.engine == "htb") "sch_fq_codel"
-      ++ lib.optionals (cfg.tunnels != { }) (
-        [ "cls_flower" ]
-        ++ lib.optionals (cfg.engine == "cake") [
-          "act_skbedit"
-          "cls_matchall"
-        ]
-      );
+      ++ lib.optionals (cfg.tunnels != { }) [
+        "cls_flower"
+        "act_skbedit"
+        "sch_ingress"
+        "cls_matchall"
+      ];
 
       nixnet.qos.rendered = lib.mkIf haveClasses {
         nft = nftText;
@@ -646,10 +688,13 @@ in
               description = "nixnet: QoS shaper on ${dev} (${cfg.engine})";
               bindsTo = [ (deviceUnitOf dev) ];
               after = [ (deviceUnitOf dev) ];
+              # The device's own unit pulls this one in whenever the device appears, at boot or
+              # later. Only the uplink is also wanted by the target: a tunnel device that a CNI
+              # creates after boot must not leave a start job waiting for it.
               wantedBy = [
-                "multi-user.target"
                 (deviceUnitOf dev)
-              ];
+              ]
+              ++ lib.optional (dev == cfg.uplink) "multi-user.target";
               serviceConfig = {
                 Type = "oneshot";
                 RemainAfterExit = true;

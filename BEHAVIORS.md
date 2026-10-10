@@ -238,15 +238,18 @@ Why: a backup is usually a service, not a port. Membership of a slice is the dec
 
 Not: a class never depends on the DSCP an application sets, so a service cannot promote itself with a TOS byte.
 
-### QOS-3 — inside a tunnel, the classes are honoured on the tunnel device
-**GIVEN** a WireGuard tunnel that carries both a critical flow and a bulk flow, `nixnet.qos.tunnels` naming the
-tunnel device, **THEN** the critical flow keeps its latency inside the tunnel, and a critical flow on the
-node network outside the tunnel keeps it too.
+### QOS-3 — inside a tunnel, the classes are honoured where the tunnel lets them survive
+**GIVEN** a WireGuard tunnel carrying a critical flow and a bulk flow, `nixnet.qos.tunnels.<dev>.rate` set, **THEN**
+the critical flow keeps its latency inside the tunnel, and a critical flow on the node network outside the tunnel
+keeps it too. **GIVEN** a VXLAN device, `nixnet.qos.tunnels.<dev>` with no rate, created AFTER boot, **THEN** the
+module labels the inner packets, the uplink's control class counts the encapsulated packets of the critical flow
+although no port rule names a VXLAN packet, and the critical flow keeps its latency.
 
-Why: WireGuard hides the inner flow from the uplink. A qdisc on the tunnel device sees the inner packet, so that
-is where inner classes are honoured; the uplink sees the encrypted stream as one flow of the default class.
+Why: WireGuard hides the inner flow from the uplink (`QOS-4`), so the classes are honoured by a qdisc on the tunnel
+device, which sees the inner packet. VXLAN and IPsec keep `skb->priority`, so the inner class needs only to be
+written once on the way in. A shaper unit follows its device: a tunnel that appears late is picked up.
 
-Not: the uplink is not asked to classify encrypted traffic, and the tunnel's rate is not guessed (it is declared).
+Not: the uplink is not asked to classify encrypted traffic, and a tunnel's rate is not guessed (it is declared).
 
 ### QOS-4 — what an encapsulation preserves is measured, not assumed
 **GIVEN** an inner packet stamped with a DSCP, a mark and a priority, **THEN** the outer packet's DSCP, mark and
