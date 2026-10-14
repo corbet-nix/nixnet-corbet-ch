@@ -534,7 +534,7 @@ systemd.services.zfs-send.serviceConfig.Slice = "nixnet-qos-bulk.slice";
 ```
 
 Design, the measured encapsulation table, the Cilium bandwidth-manager conflict and the limits:
-[`docs/qos.md`](docs/qos.md). Behaviours `QOS-1` to `QOS-6` in `BEHAVIORS.md`; the latency tests
+[`docs/qos.md`](docs/qos.md). Behaviours `QOS-1` to `QOS-7` in `BEHAVIORS.md`; the latency tests
 boot a client, a router whose egress is a deliberately bloated FIFO, and a server, and compare a
 request/response flow's p99 with and without the module under the same bulk load.
 
@@ -651,7 +651,9 @@ you can read and the copy with no key in it.
   `defaultClass` names the class of everything unclaimed.
 - `slices.enable` — a `nixnet-qos-<class>.slice` per class; membership beats any port rule.
 - `tunnels.<device>.rate` — `null` labels the inner packets (VXLAN, IPsec), a number shapes the
-  device (WireGuard).
+  device (WireGuard). `tunnels.<device>.vxlanPort` — for a label tunnel whose VXLAN packets are
+  re-injected through an ingress redirect before encryption (Cilium IPsec), which clears the
+  label: the uplink's `forward` hook then classifies those packets by the header inside them.
 - `dscp.{stamp,trustIncoming}`, `rttMs` (40), `memoryLimit` (MiB, 8), `gsoMaxSize`, `leafArgs`,
   `cakeArgs`, `table`, `reconcile.{enable,interval}`.
 - `rendered` (read-only) — the exact nft and tc text the units run.

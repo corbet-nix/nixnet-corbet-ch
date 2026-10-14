@@ -59,6 +59,21 @@
         expect = null;
       }
       {
+        name = "control: a label tunnel with a VXLAN port evaluates clean";
+        modules = qos { tunnels.cilium_vxlan.vxlanPort = 8472; };
+        expect = null;
+      }
+      {
+        name = "a VXLAN port on a shaped tunnel";
+        modules = qos {
+          tunnels.cilium_vxlan = {
+            rate = 400;
+            vxlanPort = 8472;
+          };
+        };
+        expect = "`vxlanPort` belongs to a label tunnel";
+      }
+      {
         name = "no rate";
         modules = [
           modules.qos

@@ -38,6 +38,7 @@ let
     ./lastknowngood-staleness.nix
     ./qos-cake-latency.nix
     ./qos-encap-facts.nix
+    ./qos-forwarded-encap.nix
     ./qos-htb-latency.nix
     ./qos-refusals.nix
     ./qos-tunnel.nix

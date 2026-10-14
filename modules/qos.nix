@@ -16,7 +16,9 @@
 #   * treats tunnel devices according to what the tunnel keeps. VXLAN and IPsec keep
 #     skb->priority, so the inner packet only needs a LABEL (`tunnels.<dev> = { }`); WireGuard
 #     clears the priority, the mark and the DSCP (measured, QOS-4), so its device is SHAPED on the
-#     inner packet (`tunnels.<dev>.rate`). docs/qos.md has the table.
+#     inner packet (`tunnels.<dev>.rate`). A datapath that re-injects the VXLAN packet through an
+#     ingress redirect (Cilium IPsec) also clears the label (QOS-7); `tunnels.<dev>.vxlanPort`
+#     makes the uplink read the inner header instead. docs/qos.md has the table.
 #
 # WHAT IT DELIBERATELY DOES NOT DO
 #   * guess the rate: `rate` has no default. Measure the real sustainable rate (iperf3 between two
@@ -160,6 +162,24 @@ let
         classes are honoured, is the one that fills.
       '';
     };
+
+    options.vxlanPort = lib.mkOption {
+      type = lib.types.nullOr lib.types.port;
+      default = null;
+      example = 8472;
+      description = ''
+        Label tunnels only: the UDP destination port of this VXLAN device's outer packets (Cilium:
+        8472). Set, the `forward` hook of the uplink classifies those packets by the header fields
+        of the IPv4 packet INSIDE them (protocol and ports of the header rules; see docs/qos.md
+        for what it does not read), as well as keeping the label.
+
+        Needed when a datapath hands the outer packet back to the stack through an ingress
+        redirect, which is how Cilium's IPsec mode passes VXLAN packets to XFRM: the kernel sets
+        `skb->priority` to 0 in that redirect, so the label is gone before the packet reaches the
+        uplink and the packet would be queued in the default class. Harmless where it never
+        happens: a packet that still carries a class is left alone.
+      '';
+    };
   };
 
   # ── Derived ─────────────────────────────────────────────────────────────────────────────────
@@ -217,9 +237,13 @@ let
           tcFor dev (t.rate * 1000) true "shape" // { kind = "shape"; }
       ) cfg.tunnels;
 
+  vxlanPorts = lib.unique (
+    lib.filter (p: p != null) (lib.mapAttrsToList (_: t: t.vxlanPort) cfg.tunnels)
+  );
+
   nftText = q.mkNft {
     inherit (cfg) table engine;
-    inherit defaultClass;
+    inherit defaultClass vxlanPorts;
     uplink = cfg.uplink;
     classes = ranked;
     slices = cfg.slices.enable;
@@ -620,6 +644,13 @@ in
               nixnet.qos: tunnels classify with tc filters, which cannot see the socket or the
               mark. A rule using `cgroup` or `mark` has no meaning on a tunnel device; remove
               those rules or the tunnels.
+            '';
+          }
+          {
+            assertion = lib.all (t: t.vxlanPort == null || t.rate == null) (lib.attrValues cfg.tunnels);
+            message = ''
+              nixnet.qos: `vxlanPort` belongs to a label tunnel (no `rate`). A shaped tunnel
+              classifies on its own queue, before the encapsulation, and has nothing to recover.
             '';
           }
           {

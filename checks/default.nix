@@ -747,6 +747,23 @@ let
   qosCgroup = qosEval {
     nixnet.qos.classes.bulk.match = [ { cgroup = "system.slice/zfs-send.service"; } ];
   };
+  # A VXLAN tunnel whose outer packets are re-injected by an ingress redirect (Cilium IPsec).
+  qosVxlan = qosEval {
+    nixnet.qos = {
+      tunnels.cilium_vxlan.vxlanPort = 8472;
+      classes.bulk.match = [
+        {
+          protocol = "tcp";
+          dport = [ 22 ];
+          dst = [ "192.0.2.0/24" ];
+        }
+        { cgroup = "system.slice/zfs-send.service"; }
+      ];
+    };
+  };
+  qosVxlanForward = lib.head (
+    lib.splitString "chain stamp {" (lib.last (lib.splitString "chain classify_fwd {" qosVxlan.nft))
+  );
   has = lib.hasInfix;
 
   qosResults = [
@@ -873,6 +890,39 @@ let
     (check "qos/tunnel-keeps-its-own-rate" (has "htb rate 400000kbit ceil 400000kbit" qosTunnel.tc.wg0)
       qosTunnel.tc.wg0
     )
+
+    # QOS-7: the forward hook reads the inner IPv4 header of the VXLAN packets it forwards. Offsets
+    # are from the outer UDP header: ethertype at byte 28, version/IHL at 30, protocol at 39, ports
+    # at 50 and 52. Both directions and ranges; nothing for rules that name hosts or sockets.
+    (check "qos/vxlan-inner-rules-read-the-inner-ports" (
+      has "udp dport 8472 @th,224,16 0x0800 @th,240,8 0x45 @th,312,8 6 @th,416,16 { 5432 } counter meta priority set 1:12 return" qosVxlanForward
+      && has "@th,400,16 { 5432 } counter meta priority set 1:12 return" qosVxlanForward
+      && has "@th,416,16 { 7788-7999 } counter meta priority set 1:13 return" qosVxlanForward
+    ) qosVxlanForward)
+
+    (check "qos/vxlan-inner-rules-skip-host-and-socket-rules" (
+      let
+        inner = lib.filter (has "@th,") (lib.splitString "\n" qosVxlanForward);
+      in
+      # The bulk rule naming 192.0.2.0/24 still renders as an outer rule; it has no inner twin.
+      has "ip daddr { 192.0.2.0/24 } tcp dport { 22 }" qosVxlanForward
+      && lib.all (l: !(has "192.0.2" l) && !(has "{ 22 }" l)) inner
+      && !(has "socket cgroupv2" qosVxlanForward)
+    ) qosVxlanForward)
+
+    # Without the option the rendered ruleset is the one that was deployed before QOS-7.
+    (check "qos/vxlan-inner-rules-are-opt-in" (
+      !(has "@th," qosHtb.nft) && !(has "@th," qosTunnel.nft)
+    ) qosHtb.nft)
+
+    # The class the inner rule assigns is checked in the forward chain only: the output hook sees
+    # the label the tunnel device set, and the guard in front of both chains skips labelled packets.
+    (check "qos/vxlan-inner-rules-live-in-the-forward-chain-only" (
+      let
+        out = lib.head (lib.splitString "chain classify_fwd {" qosVxlan.nft);
+      in
+      !(has "@th," out)
+    ) qosVxlan.nft)
   ];
 
   allResults =

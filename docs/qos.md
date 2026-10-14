@@ -18,7 +18,7 @@ by declared class.
     uplink = "ens18";
     rate = 4750; # Mbit/s -- MEASURED, no default (see "Measuring the rate")
     classes.bulk.match = [ { protocol = "tcp"; dport = [ 873 ]; } ];
-    tunnels.cilium_vxlan = { };       # label inner packets: VXLAN and IPsec keep the class
+    tunnels.cilium_vxlan.vxlanPort = 8472;  # label inner packets; with IPsec also read them at the uplink
     tunnels.cilium_wg0.rate = 3000;   # WireGuard clears it: shape the inner packets instead
   };
 
@@ -111,6 +111,7 @@ working while the shaper is in place. Hence:
 | Locally generated, including every tunnel's outer packet | nftables `output` hook, own table `inet nixnet-qos`, never a ruleset flush. Ports, prefixes, mark, **cgroup/slice** |
 | Merely forwarded by this host | nftables `forward` hook, header rules only |
 | Redirected straight into a tunnel device by an eBPF datapath (pod traffic) | **never reaches netfilter**: tc `flower` filters on the tunnel device see the inner packet (`tunnels.<dev>`) |
+| A VXLAN packet that an eBPF datapath re-injects through an ingress redirect to be encrypted (Cilium IPsec), then forwarded | the label is **gone** (see below); nftables `forward` hook, reading the header of the packet INSIDE the VXLAN packet (`tunnels.<dev>.vxlanPort`) |
 
 The socket expression (cgroup) is valid in `output` but not `forward`/`postrouting`; the kernel
 refuses the whole table if a cgroup rule is reachable from a forward chain, so the module keeps
@@ -128,13 +129,54 @@ The labels live in a qdisc and not in a `clsact` filter on purpose. A CNI that a
 to the tunnel device (Cilium does, on kernel 6.6 and newer) has them run first, and a tcx program
 that returns `TC_ACT_OK` makes the kernel skip the legacy tc filters of the same hook. Measured on
 Cilium's VXLAN device: the device transmitted every pod packet and `clsact` filters matched none;
-the same filters held by a `prio` qdisc matched all of them, and the encapsulated packets arrived in
-the database class of the uplink.
+the same filters held by a `prio` qdisc matched the inner database packets. That proves tunnel
+classification; arrival in an uplink class also depends on every later forwarding step.
+
+**With Cilium's IPsec the label does not reach the uplink, and no sysctl brings it back.** Cilium's
+`to-netdev` program, on the uplink's egress, marks each cleartext VXLAN packet, addresses it to
+`cilium_net` and calls `bpf_redirect(cilium_net, BPF_F_INGRESS)`, so that the stack forwards and
+encrypts it ([`ipsec.h`](https://github.com/cilium/cilium/blob/v1.20.2/bpf/lib/ipsec.h#L291-L303)).
+The kernel injects a packet redirected to an ingress through `dev_forward_skb_nomtu`
+([`filter.c`](https://github.com/torvalds/linux/blob/v6.18/net/core/filter.c#L2120-L2123)), and that
+sets `skb->priority = 0`
+([`netdevice.h`](https://github.com/torvalds/linux/blob/v6.18/include/linux/netdevice.h#L4319-L4334)).
+The label put on the inner packet by the tunnel device is therefore gone before the packet is routed
+again, and the uplink queues the ESP packet in the default class.
+`net.ipv4.ip_forward_update_priority` is not involved: it acts later, in `ip_forward()`
+([`ip_forward.c`](https://github.com/torvalds/linux/blob/v6.18/net/ipv4/ip_forward.c#L159-L160)),
+on a priority that is already 0 (`QOS-7` measures the packet at `prerouting` of `cilium_net`, with
+the sysctl at 1 and at 0). Declaring it as 0 changes all IPv4 forwarding of the host and fixes
+nothing here.
+
+What the uplink can still see is the packet INSIDE the VXLAN packet, because VXLAN does not encrypt
+it and the encryption happens after the `forward` hook. `tunnels.<dev>.vxlanPort` makes that hook
+classify packets to that UDP port by the header fields of the IPv4 packet they carry: protocol and
+ports, with the same rules, order and `ports` semantics as for any other packet, one nft rule per
+class rule with a counter that shows whether the path is in use. It reads only the layout it can
+read with fixed offsets (an Ethernet frame holding an IPv4 packet with a 20 byte header); an inner
+IPv6 packet, an inner packet with IP options and a rule naming `src`/`dst` hosts or sockets
+(`cgroup`, `mark`) are not classified from inside and fall to the default class. A packet that
+still carries a class (the path without IPsec, or any other tunnel) is left alone, so the option
+changes nothing there.
+
+`QOS-7` is the combined test. It builds the path socket, VXLAN device, uplink, a real eBPF program
+doing Cilium's mark, address and `bpf_redirect(..., BPF_F_INGRESS)`, forwarding, an XFRM policy
+selecting on the mark, ESP, and the HTB uplink, and observes the priority at every hop. It shows
+that the label reaches the outer packet and is 0 after the redirect, with `ip_forward_update_priority`
+at 1 and at 0; that without `vxlanPort` the database and control classes land in the default class
+on the uplink; and that with it each inner class lands in its own uplink class. It cannot
+reproduce Cilium itself: its BPF programs, identities and marks, the metadata-mode `cilium_vxlan`
+device and tcx attachment are replaced by a classic VXLAN device with a static peer and a
+`cls_bpf` program; pods are replaced by local sockets. Live acceptance therefore still needs the
+canary's own counters (the inner-header rules' counters and the uplink's database class).
 
 ### Encapsulated traffic (measured: QOS-4)
 
 The fixture stamps an inner packet with DSCP 46, mark 0x55 and priority 7:a, sends it through each
 tunnel, and counts what the OUTER packet still carries at the uplink's postrouting hook:
+
+These rows describe each encapsulation in isolation, without the ingress redirect that Cilium puts
+between VXLAN and IPsec. That redirect clears the priority (see above, `QOS-7`).
 
 | Tunnel | Outer DSCP | Outer mark | Outer `skb->priority` |
 |---|---|---|---|
@@ -152,7 +194,8 @@ Consequences:
 2. VXLAN carries the class in the priority and mark with no help, and the DSCP only if the device
    was created with `tos inherit`. A flow-based device driven by an eBPF program (Cilium's) takes
    the outer TOS from the program's tunnel key, so assume the DSCP is NOT copied there.
-3. IPsec is the only datapath where the class survives encryption intact.
+3. IPsec preserves the class during encryption. Whatever re-injects the packet before that, an
+   ingress redirect in particular, can clear it: `QOS-7`.
 4. Inner and outer queues must be sized against each other: the tunnel's `rate` is the uplink's
    shaped rate minus the encapsulation overhead (about 4 percent for WireGuard), so the inner queue,
    where the classes are honoured, is the one that fills.
@@ -247,7 +290,7 @@ it, and the uplink's database class carried the pod traffic.
 
 ## Where the evidence lives
 
-`BEHAVIORS.md` ids `QOS-1` to `QOS-6`; the NixOS tests in `checks/vm/qos-*.nix` run on every
+`BEHAVIORS.md` ids `QOS-1` to `QOS-7`; the NixOS tests in `checks/vm/qos-*.nix` run on every
 `nix flake check`. Each latency test boots a client, a router whose egress is a deliberately bloated
 token bucket (the provider), and a server, and measures a request/response flow (one byte, 20 ms
 apart, over an established connection) with and without the module under the same bulk load, in

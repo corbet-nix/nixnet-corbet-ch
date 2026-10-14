@@ -182,6 +182,46 @@ rec {
       ]
     );
 
+  # ── Packets inside VXLAN ──────────────────────────────────────────────────────────────────────
+  # A datapath that hands a cleartext VXLAN packet back to the stack through an INGRESS redirect
+  # (Cilium with IPsec: bpf_redirect(cilium_net, BPF_F_INGRESS), so that XFRM can encrypt it) loses
+  # the packet's `skb->priority`: dev_forward_skb() sets it to 0 before the packet is routed again,
+  # whatever `net.ipv4.ip_forward_update_priority` says (QOS-7 measures both). The label put on the
+  # inner packet by the tunnel device is gone by the time the `forward` hook sees the outer packet,
+  # so that hook reads the inner header itself. Offsets are in BITS from the start of the outer UDP
+  # header, which is where nftables' `@th` points: UDP header 8 bytes, VXLAN header 8, inner
+  # Ethernet header 14, then a 20 byte IPv4 header. Only that layout is matched; an inner packet
+  # with IP options, any IPv6 inner packet and any other inner frame fall through to the default
+  # class instead of being misread.
+  vxlanInner = {
+    ethertype = 224; # 28 bytes in: the inner frame is IPv4 (0x0800)
+    versionIhl = 240; # byte 30: 0x45, IPv4 with a 20 byte header
+    protocol = 312; # byte 39
+    sport = 400; # byte 50, first two bytes of the inner TCP/UDP/SCTP header
+    dport = 416; # byte 52
+  };
+  protocolNumber = {
+    tcp = 6;
+    udp = 17;
+    sctp = 132;
+  };
+
+  # One concrete match (a `variants` entry without addresses) of a rule, read from inside the
+  # VXLAN packets sent to `port`. Addresses are not matched: the rule's `src`/`dst` name hosts of
+  # the OUTER header, and the inner packet carries pod addresses.
+  vxlanInnerExpr =
+    port: v:
+    lib.concatStringsSep " " (
+      lib.filter (s: s != "") [
+        "udp dport ${toString port}"
+        "@th,${toString vxlanInner.ethertype},16 0x0800"
+        "@th,${toString vxlanInner.versionIhl},8 0x45"
+        "@th,${toString vxlanInner.protocol},8 ${toString protocolNumber.${v.protocol}}"
+        (lib.optionalString (v.sport != [ ]) "@th,${toString vxlanInner.sport},16 ${nftSet v.sport}")
+        (lib.optionalString (v.dport != [ ]) "@th,${toString vxlanInner.dport},16 ${nftSet v.dport}")
+      ]
+    );
+
   # The table. Classification is "first match wins, in class priority order": slice membership
   # (an explicit declaration) first, then the match rules, then the default class. A packet that
   # already carries one of OUR class ids -- the outer pass of a tunnel that preserves
@@ -202,6 +242,7 @@ rec {
       slices, # bool
       stamp, # bool
       trustIncoming, # bool
+      vxlanPorts ? [ ], # UDP ports of VXLAN tunnels whose inner header the forward hook reads
     }:
     let
       id = c: classId engine c.rank;
@@ -217,7 +258,18 @@ rec {
         ) classes
       );
       outRules = sliceRules ++ lib.concatMap (rulesOf (_: true)) classes;
-      fwdRules = lib.concatMap (rulesOf (r: r.cgroup == null)) classes;
+      # Header rules of the class, read from inside the VXLAN packets that this host forwards.
+      innerRulesOf =
+        c:
+        lib.concatMap (
+          port:
+          map (v: "${vxlanInnerExpr port v} counter meta priority set ${id c} return") (
+            lib.filter (v: v.fam == null && v.protocol != null) (
+              lib.concatMap variants (lib.filter (r: r.cgroup == null && r.mark == null) c.match)
+            )
+          )
+        ) vxlanPorts;
+      fwdRules = lib.concatMap (c: rulesOf (r: r.cgroup == null) c ++ innerRulesOf c) classes;
       stampClasses = lib.filter (c: !(trustIncoming && c.name == defaultClass.name)) classes;
       stampRules = lib.concatMap (c: [
         "meta priority ${id c} ip dscp set ${dscpHex c}"

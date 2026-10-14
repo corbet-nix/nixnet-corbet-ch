@@ -279,6 +279,22 @@ failure is silent -- units green, latency back -- so it must be detected, in the
 Present devices converge even if their service is inactive, including tunnels that already existed
 when the configuration was activated. For a maintenance stop, stop the reconciliation timer first.
 
+### QOS-7 — a class survives the ingress redirect that carries VXLAN into IPsec
+**GIVEN** an inner database packet labelled on a VXLAN device, whose outer packet an eBPF program on the uplink
+marks and redirects to the ingress of another device (`bpf_redirect(..., BPF_F_INGRESS)`, as Cilium does to have
+XFRM encrypt it), and which is then forwarded, encrypted and sent, **THEN** the label is intact on the outer packet
+before the redirect and zero after it, whatever `net.ipv4.ip_forward_update_priority` is; with
+`tunnels.<dev>.vxlanPort` declared the uplink's database class counts the ESP packets (and the control class those
+of a control flow, the default class those of any other); without it the same ESP packets land in the default class.
+
+Why: each hop was proved alone (`QOS-4`) and the combination lost the class on a live node. The kernel clears
+`skb->priority` inside the ingress redirect, so the class must be recovered from what the forward hook can still
+read, the header inside the VXLAN packet, and the sysctl that was first suspected changes nothing.
+
+Not: the test does not run Cilium. It runs the redirect, the XFRM selection on the mark, the forward hook and the
+uplink qdisc for real, and stands in for the rest (`docs/qos.md` lists what). A kernel that stops clearing the
+priority fails the test by name, which is the point of pinning it.
+
 ## Wireless association — radios, keys, and what stays powered
 ### RADIO-1 — a declared network associates with nobody there to type the key
 **GIVEN** a host declaring a Wi-Fi network whose key is a runtime file, booted headless with no
