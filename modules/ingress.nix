@@ -142,6 +142,18 @@ in
         default = "*:0/15";
         description = "systemd OnCalendar for the reconcile timer (default: every 15 min).";
       };
+      foreignTunnels = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [ "3d48434a-a67c-460e-b552-e9efa08b79fd.cfargotunnel.com" ];
+        description = ''
+          CNAME targets (other tunnels, e.g. a second cluster's tunnel that its own OpenTofu workspace points names at) that mark a record as
+          OWNED ELSEWHERE: when a hostname of this host's `ingress` currently points at one of these, the reconciler leaves it alone
+          ("FOREIGN-OWNED") instead of flipping it back to this host's tunnel. One owner per record, enforced at run time: a generation
+          of this host that is older than the move of a name (a rollback, a late deploy) can no longer undo that move.
+        '';
+      };
+
       mgmtRecords = lib.mkOption {
         type = lib.types.attrsOf lib.types.str;
         default = { };
@@ -249,6 +261,7 @@ in
         ZID=$(auth --get "$CF/zones" --data-urlencode "name=$ZONE" | jq -r 'if .success == true then .result[0].id // empty else empty end')
         [ -n "$ZID" ] || { echo "zone lookup failed (token scope?)"; exit 1; }
         rc=0
+        FOREIGN=(${lib.concatMapStringsSep " " q cfg.dnsReconcile.foreignTunnels})
         upsert() { # name type content proxied — UPSERT only, never delete
           local name="$1" type="$2" content="$3" proxied="$4" rec count id body cur
           if ! rec=$(auth --get "$CF/zones/$ZID/dns_records" \
@@ -278,6 +291,9 @@ in
             else echo "[$name] CREATE FAILED"; rc=1; fi
           else
             cur=$(printf '%s' "$rec" | jq -r '.result[0] | "\(.content)|\(.proxied)"')
+            for f in "''${FOREIGN[@]+"''${FOREIGN[@]}"}"; do
+              if [ "''${cur%%|*}" = "$f" ]; then echo "[$name] FOREIGN-OWNED ($cur): another workspace owns this record, not touching"; return; fi
+            done
             if [ "$cur" = "$content|$proxied" ]; then echo "[$name] ok"; else
               if auth -X PUT "$CF/zones/$ZID/dns_records/$id" --data "$body" | jq -e '.success' >/dev/null 2>&1; then
                 echo "[$name] UPDATED ($cur) -> $content|$proxied"
