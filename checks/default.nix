@@ -309,6 +309,7 @@ let
           enable = true;
           apiTokenFile = "/run/secrets/cloudflare-api-token";
           zone = "example.com";
+          foreignTunnels = [ "00000000-0000-0000-0000-00000000f0f0.cfargotunnel.com" ];
         };
       };
     }
@@ -462,6 +463,13 @@ let
       (lib.elem "/run/secrets/cloudflare-api-token"
         (lib.toList (overlayCfg.systemd.services.nixnet-ingress-dns-reconcile.unitConfig.RequiresMountsFor or [ ])))
       "RequiresMountsFor: ${builtins.toJSON (overlayCfg.systemd.services.nixnet-ingress-dns-reconcile.unitConfig.RequiresMountsFor or null)}")
+
+    # one owner per record at run time: a record that points at a foreign tunnel is skipped, never flipped back
+    (check "ingress/dns-reconciler-leaves-foreign-tunnel-records"
+      (let script = overlayCfg.systemd.services.nixnet-ingress-dns-reconcile.script; in
+        lib.hasInfix "FOREIGN=(" script && lib.hasInfix "00000000-0000-0000-0000-00000000f0f0.cfargotunnel.com" script
+        && lib.hasInfix "FOREIGN-OWNED" script)
+      "script: ${overlayCfg.systemd.services.nixnet-ingress-dns-reconcile.script}")
   ];
 
   # Source-text checks for the two assertions, rather than reading the
