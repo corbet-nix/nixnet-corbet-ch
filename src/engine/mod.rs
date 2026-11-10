@@ -19,6 +19,9 @@
 
 mod state;
 
+#[cfg(test)]
+mod boot_race_tests;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -84,6 +87,11 @@ struct TransportRuntime {
     /// Monotonic worker progress used by the systemd watchdog.
     probe_started_at: Option<Instant>,
     next_probe_due: Option<Instant>,
+    /// TF-8: the shared schedule slot of the probe in flight, `None` when
+    /// idle. Transports of one group whose probes started in the same slot
+    /// belong to one tick, and the group is decided once, after the last of
+    /// them has reported.
+    tick: Option<Instant>,
 }
 
 struct Group {
@@ -120,6 +128,16 @@ struct Group {
     /// this group, so a persistent one is logged once instead of once per
     /// tick. See `log_publish_error`.
     last_publish_error: String,
+    /// Peers only, TF-7: the transport whose address `last_published_addr`
+    /// holds when that entry was carried over from a PREVIOUS boot and no
+    /// transport has been elected in this one yet. It is evidence about the
+    /// previous boot, not a winner: nothing about it counts as up, it is
+    /// replaced by the first transport elected in this boot, and it is
+    /// withdrawn as soon as its own transport has failed in this boot.
+    carried_over: Option<usize>,
+    /// TF-8: a failover is being held because no Up transport's latest
+    /// probe succeeded. Only so the hold is logged once per episode.
+    failover_held: bool,
 }
 
 #[derive(Default)]
@@ -166,6 +184,9 @@ pub struct Engine {
     last_state_write: Mutex<Option<Instant>>,
     last_status_write: Mutex<Option<Instant>>,
     initialized: AtomicBool,
+    /// TF-7: this boot's kernel boot id, persisted with the state so a
+    /// restore can tell a daemon restart (same boot) from a reboot.
+    boot_id: String,
 }
 
 /// One currently-healthy candidate, ordered by priority within
@@ -256,6 +277,24 @@ fn staleness_age_label(s: Staleness) -> String {
     }
 }
 
+/// TF-8: the slot a worker probes next, on the grid `epoch + k * interval`
+/// it shares with every other worker. Normally the slot after `previous`.
+/// A probe that overran its interval coalesces every missed slot into the
+/// latest one that has already begun, so it runs again at once (no
+/// catch-up storm, no threshold stretched by more than the overrun) and
+/// stays on the grid -- re-phasing to "now" would leave it out of every
+/// later tick its siblings share.
+fn next_slot(epoch: Instant, interval: Duration, previous: Instant, now: Instant) -> Instant {
+    let following = previous.checked_add(interval).unwrap_or(now);
+    if following >= now {
+        return following;
+    }
+    let step = interval.as_nanos().max(1);
+    let elapsed = now.saturating_duration_since(epoch).as_nanos();
+    let latest = Duration::from_nanos(u64::try_from((elapsed / step) * step).unwrap_or(u64::MAX));
+    epoch.checked_add(latest).unwrap_or(now).max(following)
+}
+
 impl Engine {
     /// Builds an Engine from `cfg`. Transport threads are not started
     /// until [`Engine::run`].
@@ -284,6 +323,7 @@ impl Engine {
                     last_success_at: None,
                     probe_started_at: None,
                     next_probe_due: None,
+                    tick: None,
                 });
             }
             peers.insert(
@@ -304,6 +344,8 @@ impl Engine {
                     last_published_addr: String::new(),
                     last_confirmed_at: None,
                     last_publish_error: String::new(),
+                    carried_over: None,
+                    failover_held: false,
                 },
             );
         }
@@ -325,6 +367,7 @@ impl Engine {
                     last_success_at: None,
                     probe_started_at: None,
                     next_probe_due: None,
+                    tick: None,
                 });
             }
             uplinks.insert(
@@ -347,6 +390,8 @@ impl Engine {
                     last_published_addr: String::new(),
                     last_confirmed_at: None,
                     last_publish_error: String::new(),
+                    carried_over: None,
+                    failover_held: false,
                 },
             );
         }
@@ -356,7 +401,8 @@ impl Engine {
             uplinks,
             ..Default::default()
         };
-        Self::load_state(&state_path, &mut state);
+        let boot_id = read_boot_id();
+        Self::load_state(&state_path, &mut state, &boot_id);
 
         Self {
             hosts,
@@ -369,6 +415,7 @@ impl Engine {
             last_state_write: Mutex::new(None),
             last_status_write: Mutex::new(None),
             initialized: AtomicBool::new(false),
+            boot_id,
         }
     }
 
@@ -393,11 +440,17 @@ impl Engine {
     {
         let keys = self.transport_keys();
         let mut handles = Vec::with_capacity(keys.len());
+        // TF-8: one schedule origin for every worker. Each transport probes
+        // on its own interval, but always on slots of the grid
+        // `epoch + k * interval`, so transports of one group that share an
+        // interval (and different intervals at their common multiples)
+        // start their probes in the SAME slot, and that slot is what makes
+        // their results one tick.
+        let epoch = Instant::now();
         {
             let mut state = self.state.lock().unwrap();
-            let now = Instant::now();
             for (kind, name, idx) in &keys {
-                state.group_mut(*kind, name).transports[*idx].next_probe_due = Some(now);
+                state.group_mut(*kind, name).transports[*idx].next_probe_due = Some(epoch);
             }
         }
         // Re-assert the hosts block from the winners restored out
@@ -426,7 +479,9 @@ impl Engine {
         for key in keys {
             let eng = Arc::clone(&self);
             let sd = shutdown.clone();
-            handles.push(std::thread::spawn(move || eng.run_transport(key, sd)));
+            handles.push(std::thread::spawn(move || {
+                eng.run_transport(key, sd, epoch)
+            }));
         }
         self.initialized.store(true, Ordering::Release);
         ready();
@@ -514,7 +569,7 @@ impl Engine {
         keys
     }
 
-    fn run_transport(&self, key: (GroupKind, String, usize), shutdown: Shutdown) {
+    fn run_transport(&self, key: (GroupKind, String, usize), shutdown: Shutdown, epoch: Instant) {
         let (kind, name, idx) = key;
         let interval_ms = {
             let state = self.state.lock().unwrap();
@@ -529,10 +584,12 @@ impl Engine {
             Duration::from_millis(interval_ms as u64)
         };
 
-        let mut next = Instant::now();
+        // Every worker's first slot is the shared epoch: the first tick
+        // after a start (a boot) is one tick for every group.
+        let mut slot = epoch;
         loop {
             let now = Instant::now();
-            if now < next && shutdown.wait(next.duration_since(now)) {
+            if now < slot && shutdown.wait(slot.duration_since(now)) {
                 return;
             }
             {
@@ -540,25 +597,28 @@ impl Engine {
                 let tr = &mut state.group_mut(kind, &name).transports[idx];
                 tr.probe_started_at = Some(Instant::now());
                 tr.next_probe_due = None;
+                tr.tick = Some(slot);
             }
             self.probe_once(kind, &name, idx);
-            next = next.checked_add(interval).unwrap_or_else(Instant::now);
-            let now = Instant::now();
-            if next < now {
-                // Keep a start-to-start cadence, coalescing missed ticks so
-                // a slow probe neither stretches every future threshold nor
-                // creates a catch-up storm.
-                next = now;
-            }
+            slot = next_slot(epoch, interval, slot, Instant::now());
             {
                 let mut state = self.state.lock().unwrap();
                 let tr = &mut state.group_mut(kind, &name).transports[idx];
                 tr.probe_started_at = None;
-                tr.next_probe_due = Some(next);
+                tr.next_probe_due = Some(slot);
             }
         }
     }
 
+    /// Runs one probe and records its result. The group is decided
+    /// (`reconcile`) only when no other transport of the same group still
+    /// has a probe of the SAME tick in flight (TF-8): results that belong
+    /// together are applied together, so the winner is never chosen on an
+    /// intermediate state in which one result of the tick is counted and
+    /// its sibling's is not. Whichever worker reports last decides; nobody
+    /// waits for anybody, so a slow probe still never delays another
+    /// transport's cadence -- it delays only the decision its own result is
+    /// part of, by at most its own timeout.
     fn probe_once(&self, kind: GroupKind, name: &str, idx: usize) {
         let (spec, tr_id) = {
             let state = self.state.lock().unwrap();
@@ -591,9 +651,22 @@ impl Engine {
 
         let observed_at = OffsetDateTime::now_utc();
         let mut state = self.state.lock().unwrap();
-        let (old_state, new_state, transition_count, tr_detail, address_changed);
+        let (old_state, new_state, transition_count, tr_detail, address_changed, tick_pending);
         {
             let g = state.group_mut(kind, name);
+            // TF-8: is a sibling's result for this same tick still to come?
+            // A sibling belongs to the tick while its probe for the slot is
+            // in flight, and also while it is still only SCHEDULED for the
+            // slot: an unreachable network fails a connect in microseconds,
+            // well inside the jitter of the sibling's own wake-up. Read and
+            // cleared under the one lock that also applies the result, so of
+            // N siblings finishing together exactly the last one sees no
+            // other pending and decides.
+            let tick = g.transports[idx].tick.take();
+            tick_pending = tick.is_some()
+                && g.transports.iter().enumerate().any(|(j, sibling)| {
+                    j != idx && (sibling.tick == tick || sibling.next_probe_due == tick)
+                });
             let tr = &mut g.transports[idx];
             old_state = tr.state;
             if res.healthy {
@@ -639,9 +712,8 @@ impl Engine {
 
         drop(state);
 
-        let publication_changed = self.reconcile(kind, name);
-        self.save_state(new_state != old_state || address_changed || publication_changed);
-
+        // The transition is logged before the decision it feeds, so the
+        // journal reads cause before effect.
         if new_state != old_state {
             logf!(
                 "transport={} state={}->{} after={} detail={:?}",
@@ -652,6 +724,13 @@ impl Engine {
                 tr_detail
             );
         }
+
+        let publication_changed = if tick_pending {
+            false
+        } else {
+            self.reconcile(kind, name)
+        };
+        self.save_state(new_state != old_state || address_changed || publication_changed);
 
         self.write_status(new_state != old_state || publication_changed);
     }
@@ -713,12 +792,40 @@ impl Engine {
             candidates.sort_by_key(|c| c.priority);
 
             if candidates.is_empty() {
+                g.failover_held = false;
                 let was_degraded = g.degraded;
                 g.degraded = true;
                 if !was_degraded {
                     logf!("group={} DEGRADED: all transports down", group_label);
                 }
+                let carried_transport_failed = g.winner.is_none()
+                    && g.carried_over
+                        .is_some_and(|c| g.transports[c].state == TransportState::Down);
                 if kind == GroupKind::Peer
+                    && carried_transport_failed
+                    && !g.last_published_addr.is_empty()
+                {
+                    // TF-7, under either policy. The entry was carried over
+                    // from the previous boot and no probe in this boot has
+                    // confirmed it; now its own transport has failed in this
+                    // boot (reached down through its threshold, not one
+                    // missed probe). That is evidence against it from THIS
+                    // boot, which outranks the previous boot's evidence for
+                    // it: lastKnownGood never pins a transport that failed
+                    // in this boot. Logged once: the cleared address is the
+                    // guard, as for STALE-2.
+                    let carried = g.carried_over.take().expect("checked above");
+                    logf!(
+                        "group={} lastKnownGood WITHDRAWN addr={}: carried over from the previous boot, \
+                         and {} failed in this boot before any probe confirmed it",
+                        group_label,
+                        g.last_published_addr,
+                        g.transports[carried].id
+                    );
+                    g.last_published_addr.clear();
+                    g.last_confirmed_at = None;
+                    Action::PublishPeers { passive: false }
+                } else if kind == GroupKind::Peer
                     && g.on_all_down == config::ON_ALL_DOWN_UNPUBLISH
                     && g.winner.is_some()
                 {
@@ -769,6 +876,7 @@ impl Engine {
                                 g.max_age_sec.unwrap_or_default()
                             );
                             g.winner = None;
+                            g.carried_over = None;
                             g.last_published_addr.clear();
                             Action::PublishPeers { passive: false }
                         }
@@ -795,10 +903,45 @@ impl Engine {
                     );
                 }
 
-                let best_priority = candidates[0].priority;
-                let mut new_winner = candidates[0].idx;
+                // TF-8: a transport becomes the winner only while its own
+                // latest probe succeeded. Up-with-a-fresh-failure is still
+                // Up (hysteresis keeps a winner through a missed probe), but
+                // it is no place to fail over TO: in the boot trace that
+                // motivated this, the winner moved onto a transport whose
+                // failure was already measured, and lastKnownGood then
+                // pinned it. The current winner is always eligible to stay.
+                let eligible: Vec<&Candidate> = candidates
+                    .iter()
+                    .filter(|c| {
+                        Some(c.idx) == g.winner || g.transports[c.idx].consecutive_failure == 0
+                    })
+                    .collect();
+                let Some(best) = eligible.first() else {
+                    // Every Up candidate just failed a probe and the current
+                    // winner (if any) is not Up: hold this tick. Nothing is
+                    // re-pointed; the candidate's next result either clears
+                    // it (it becomes eligible) or counts toward its down
+                    // threshold, so the hold lasts at most that many ticks.
+                    if !g.failover_held {
+                        g.failover_held = true;
+                        logf!(
+                            "group={} failover held: no up transport's latest probe succeeded",
+                            group_label
+                        );
+                    }
+                    if let Some(w) = g.winner {
+                        g.last_confirmed_at = g.transports[w].last_success_at;
+                    }
+                    return match kind {
+                        GroupKind::Peer => Action::PublishPeers { passive: true },
+                        GroupKind::Uplink => uplink_action(g),
+                    };
+                };
+                g.failover_held = false;
+                let best_priority = best.priority;
+                let mut new_winner = best.idx;
                 if let Some(w) = g.winner {
-                    if candidates
+                    if eligible
                         .iter()
                         .any(|c| c.priority == best_priority && c.idx == w)
                     {
@@ -855,6 +998,9 @@ impl Engine {
                     if winner_changed {
                         g.winner = Some(new_winner);
                         g.winner_since = Some(now);
+                        // Elected in this boot: whatever was carried over
+                        // from the previous one is superseded.
+                        g.carried_over = None;
                         logf!(
                             "group={} winner-change new={}",
                             group_label,
@@ -1313,6 +1459,26 @@ fn winner_label(g: &Group, winner: usize) -> String {
     }
 }
 
+/// The kernel's id for this boot. Persisted in state.json so a restore can
+/// tell a daemon restart (same boot: liveness carries over) from a reboot
+/// (it does not, TF-7). An unreadable id is not an error: it reads as "a
+/// different boot", the conservative direction, which costs one up-threshold
+/// of probes and cannot publish anything a probe has not confirmed.
+fn read_boot_id() -> String {
+    const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
+    match std::fs::read_to_string(BOOT_ID) {
+        Ok(id) => id.trim().to_string(),
+        Err(e) => {
+            logf!(
+                "state: cannot read {}: {} (restored transport liveness is treated as from a previous boot)",
+                BOOT_ID,
+                e
+            );
+            String::new()
+        }
+    }
+}
+
 fn threshold(v: i64, def: i64) -> i64 {
     if v <= 0 {
         def
@@ -1346,6 +1512,10 @@ mod tests {
     // about one program.
     use crate::publish::route::tests as route_fakes;
 
+    /// The boot every test engine runs in. A state file carrying this id is
+    /// a same-boot restart; any other id (or none) is a previous boot.
+    pub(super) const TEST_BOOT_ID: &str = "test-boot-0001";
+
     pub(super) fn new_test_engine() -> (Engine, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let hosts = HostsPublisher::new(dir.path().join("hosts")).unwrap();
@@ -1362,6 +1532,7 @@ mod tests {
             last_state_write: Mutex::new(None),
             last_status_write: Mutex::new(None),
             initialized: AtomicBool::new(false),
+            boot_id: TEST_BOOT_ID.to_string(),
         };
         (eng, dir)
     }
@@ -1383,6 +1554,7 @@ mod tests {
             last_state_write: Mutex::new(None),
             last_status_write: Mutex::new(None),
             initialized: AtomicBool::new(false),
+            boot_id: TEST_BOOT_ID.to_string(),
         };
         (eng, dir)
     }
@@ -1421,6 +1593,8 @@ mod tests {
             last_published_addr: String::new(),
             last_confirmed_at: None,
             last_publish_error: String::new(),
+            carried_over: None,
+            failover_held: false,
         }
     }
 
@@ -1444,6 +1618,8 @@ mod tests {
             last_published_addr: String::new(),
             last_confirmed_at: None,
             last_publish_error: String::new(),
+            carried_over: None,
+            failover_held: false,
         }
     }
 
@@ -1468,6 +1644,7 @@ mod tests {
             last_success_at: Some(OffsetDateTime::now_utc()),
             probe_started_at: None,
             next_probe_due: None,
+            tick: None,
         });
         g.transports.len() - 1
     }
@@ -1502,6 +1679,7 @@ mod tests {
             last_success_at: Some(OffsetDateTime::now_utc()),
             probe_started_at: None,
             next_probe_due: None,
+            tick: None,
         });
         g.transports.len() - 1
     }
@@ -1655,6 +1833,7 @@ mod tests {
             last_state_write: Mutex::new(None),
             last_status_write: Mutex::new(None),
             initialized: AtomicBool::new(false),
+            boot_id: TEST_BOOT_ID.to_string(),
         };
         // A configured peer whose winner was never established, i.e. no
         // state.json existed to restore a `last_published_addr` from.
@@ -2276,6 +2455,7 @@ mod tests {
             last_state_write: Mutex::new(None),
             last_status_write: Mutex::new(None),
             initialized: AtomicBool::new(false),
+            boot_id: TEST_BOOT_ID.to_string(),
         };
         let mut g = new_peer_group("host-b", 0, config::ON_ALL_DOWN_LAST_KNOWN_GOOD);
         add_transport(&mut g, 10, "192.0.2.10"); // still Unknown: nothing has probed yet
