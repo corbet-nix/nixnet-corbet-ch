@@ -433,6 +433,55 @@ fn a_carried_over_address_is_withdrawn_once_its_transport_fails_in_this_boot() {
     }
 }
 
+/// TF-7, srv's shape: the preferred LAN leg probes every 10 s, the overlay
+/// every 3 s, so after a reboot the overlay earns up first. While the carried
+/// LAN entry's own transport passes every probe of this boot, the overlay is
+/// not elected over it; the LAN's next result settles it. Any failure of the
+/// carried transport ends the hold at once.
+#[test]
+fn a_faster_lower_ranked_transport_does_not_displace_the_carried_entry() {
+    for lan_comes_up in [true, false] {
+        let (eng, dir) = new_test_engine();
+        let (g, (lan, lan_net), (overlay, overlay_net)) = server_group(dir.path());
+        write_previous_boot_state(&eng.state_path, "the-previous-boot");
+        start(&eng, g);
+        set(&lan_net, true);
+        set(&overlay_net, true);
+
+        // One LAN probe (it passes), two overlay probes: the overlay is up.
+        eng.probe_once(GroupKind::Peer, "server", lan);
+        eng.probe_once(GroupKind::Peer, "server", overlay);
+        eng.probe_once(GroupKind::Peer, "server", overlay);
+        {
+            let state = group(&eng);
+            let g = &state.peers["server"];
+            assert_eq!(g.transports[overlay].state, TransportState::Up);
+            assert_eq!(g.transports[lan].state, TransportState::Unknown);
+            assert_eq!(
+                g.winner, None,
+                "a lower-ranked leg displaced the carried entry"
+            );
+            assert_eq!(g.last_published_addr, LAN);
+        }
+        assert!(!published(&dir).contains(OVERLAY));
+
+        set(&lan_net, lan_comes_up);
+        eng.probe_once(GroupKind::Peer, "server", lan);
+        let state = group(&eng);
+        let g = &state.peers["server"];
+        if lan_comes_up {
+            assert_eq!(g.winner, Some(lan));
+            assert_eq!(g.last_published_addr, LAN);
+        } else {
+            // The carried transport failed a probe: the hold ends, the
+            // overlay that is up and passing is elected.
+            assert_eq!(g.winner, Some(overlay));
+            assert_eq!(g.last_published_addr, OVERLAY);
+        }
+        assert_eq!(g.carried_over, None);
+    }
+}
+
 /// A carried-over entry survives a daemon restart inside the boot (the
 /// state file now names this boot), instead of reading as an entry with no
 /// owner and being dropped.

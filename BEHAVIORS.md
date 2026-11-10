@@ -406,8 +406,10 @@ detection interval, and cannot be wrong.
 none), **THEN** every transport starts unknown with both threshold counters at zero, no group has a winner, and
 nothing counts as up until a probe of this boot has met the up threshold. The previously published address is
 kept, under `STALE-2`, as a carried-over entry: it stays published until this boot elects a transport, and is
-withdrawn — under either `onAllDown` policy — as soon as its own transport has gone down in this boot. A restart
-inside one boot restores liveness as before.
+withdrawn — under either `onAllDown` policy — as soon as its own transport has gone down in this boot. Until then
+it is the incumbent: a transport ranked below it is not elected while the carried transport has passed every probe
+of this boot and is still earning up (at most its up threshold). A restart inside one boot restores liveness as
+before.
 
 Why: observed 2026-11-10 on a laptop's first NFS mount of the boot. Both transports of `server` came back as up,
 with two failures each from the shutdown; the first probes (no Wi-Fi lease yet) took both down, the winner moved
@@ -417,7 +419,9 @@ had recovered. "Up" and "two failures so far" are claims about a network that en
 
 Not: the published address is not liveness. It is evidence with its own confirmation time and bound, and the
 boot seed already publishes it before the daemon starts; dropping it would turn a correct seed into a resolver
-miss. One missed probe does not withdraw it: "failed in this boot" means down through its own threshold.
+miss. One missed probe does not withdraw it: "failed in this boot" means down through its own threshold. The
+incumbent hold exists because cadence is not preference: on srv a 3 s overlay leg earned up before a 10 s LAN leg
+and was published for 12 s on the first start of this rule.
 
 ### TF-8 — one tick is decided once, and never fails over onto a failing transport
 **GIVEN** transports of one subject whose probes belong to the same schedule slot (every worker probes on the
