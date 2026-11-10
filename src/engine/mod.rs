@@ -938,6 +938,29 @@ impl Engine {
                     };
                 };
                 g.failover_held = false;
+                // TF-7: until this boot elects a transport, the entry carried
+                // over from the previous boot is the incumbent. A transport
+                // ranked BELOW it is not elected merely because its cadence
+                // let it earn up first while the carried transport has passed
+                // every probe of this boot so far and is still earning up
+                // (srv, 2026-11-10: a 3 s overlay leg beat a 10 s LAN leg and
+                // was published for 12 s). The carried transport's next result
+                // settles it -- up: it is elected; any failure: the hold ends --
+                // so this lasts at most its up threshold.
+                if g.winner.is_none() {
+                    if let Some(c) = g.carried_over {
+                        let carried = &g.transports[c];
+                        if carried.state == TransportState::Unknown
+                            && carried.consecutive_failure == 0
+                            && carried.spec.priority < best.priority
+                        {
+                            return match kind {
+                                GroupKind::Peer => Action::PublishPeers { passive: true },
+                                GroupKind::Uplink => uplink_action(g),
+                            };
+                        }
+                    }
+                }
                 let best_priority = best.priority;
                 let mut new_winner = best.idx;
                 if let Some(w) = g.winner {
