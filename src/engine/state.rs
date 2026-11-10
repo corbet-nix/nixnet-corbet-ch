@@ -5,6 +5,19 @@
 //! without it, a restart would forget every transport's history and start
 //! every state machine over at Unknown, needlessly re-running the up/down
 //! thresholds it had already satisfied a moment before.
+//!
+//! TF-7 bounds that to ONE BOOT. The file records the kernel boot id it was
+//! written in; restored into another boot, no transport is up, down or
+//! partway through a threshold, and no group has a winner -- every one of
+//! those is a claim about a network that no longer exists. What does carry
+//! across a reboot is the published address (with its confirmation time,
+//! under the same STALE-2 bound), as evidence from the previous boot that
+//! stays published until this boot elects a transport or that address's own
+//! transport fails in this boot. Observed 2026-11-10 on a laptop: both
+//! transports of `server` restored as up with two failures each from the
+//! shutdown, so the first boot probe (no Wi-Fi lease yet) took both down,
+//! the winner flipped onto the overlay on the way, and lastKnownGood kept
+//! that address while the NFS mount resolved it.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -52,6 +65,12 @@ struct PersistedGroup {
     degraded: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     last_published_address: String,
+    /// TF-7: the transport `last_published_address` belongs to while it is
+    /// carried over from a previous boot (no winner elected in this boot
+    /// yet). Persisted so a restart inside the boot does not mistake the
+    /// carried entry for one with no owner and drop it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    carried_over_id: String,
     transports: Vec<PersistedTransport>,
 }
 
@@ -64,6 +83,7 @@ impl Default for PersistedGroup {
             confirmed_at: None,
             degraded: false,
             last_published_address: String::new(),
+            carried_over_id: String::new(),
             transports: Vec::new(),
         }
     }
@@ -72,6 +92,11 @@ impl Default for PersistedGroup {
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct PersistedState {
+    /// TF-7: the kernel boot id this file was written in. Absent from files
+    /// written before it existed, which therefore restore as a previous
+    /// boot: the conservative reading, costing one up-threshold of probes.
+    #[serde(rename = "bootId", skip_serializing_if = "String::is_empty")]
+    boot_id: String,
     peers: HashMap<String, PersistedGroup>,
     uplinks: HashMap<String, PersistedGroup>,
 }
@@ -117,7 +142,7 @@ impl super::Engine {
     /// `start-limit-hit`. Every group simply starts fresh at
     /// Unknown/no-winner, which costs one probe interval and cannot be
     /// wrong.
-    pub(super) fn load_state(path: &Path, state: &mut EngineState) {
+    pub(super) fn load_state(path: &Path, state: &mut EngineState, boot_id: &str) {
         let data = match std::fs::read(path) {
             Ok(d) => d,
             // A first-ever boot is silent: NotFound is the expected state
@@ -143,14 +168,32 @@ impl super::Engine {
                 return;
             }
         };
-        restore(&mut state.peers, &ps.peers);
-        restore(&mut state.uplinks, &ps.uplinks);
+        // An unknown boot on either side is never "the same boot".
+        let same_boot = !boot_id.is_empty() && ps.boot_id == boot_id;
+        restore(&mut state.peers, &ps.peers, same_boot);
+        restore(&mut state.uplinks, &ps.uplinks, same_boot);
+        if !same_boot {
+            let carried = state
+                .peers
+                .values()
+                .filter(|g| g.carried_over.is_some())
+                .count();
+            crate::logf!(
+                "state: {} was written in boot {:?}, this is boot {:?}: every transport starts unknown \
+                 and earns up by a probe in this boot; {} published address(es) carried over until \
+                 this boot elects a transport or theirs fails",
+                path.display(),
+                ps.boot_id,
+                boot_id,
+                carried
+            );
+        }
     }
 
     /// Writes the full state atomically. Callers must hold the lock.
     #[cfg(test)]
     pub(super) fn save_state_locked(&self, state: &EngineState) {
-        if let Some(data) = serialized_state(state) {
+        if let Some(data) = serialized_state(state, &self.boot_id) {
             let _ = self.write_state_data(&data);
         }
     }
@@ -166,7 +209,7 @@ impl super::Engine {
         }
         let data = {
             let state = self.state.lock().unwrap();
-            serialized_state(&state)
+            serialized_state(&state, &self.boot_id)
         };
         if let Some(data) = data {
             if self.write_state_data(&data) {
@@ -187,8 +230,9 @@ impl super::Engine {
     }
 }
 
-fn serialized_state(state: &EngineState) -> Option<Vec<u8>> {
+fn serialized_state(state: &EngineState, boot_id: &str) -> Option<Vec<u8>> {
     let ps = PersistedState {
+        boot_id: boot_id.to_string(),
         peers: dump(&state.peers),
         uplinks: dump(&state.uplinks),
     };
@@ -204,18 +248,32 @@ fn serialized_state(state: &EngineState) -> Option<Vec<u8>> {
     Some(data)
 }
 
-fn restore(groups: &mut HashMap<String, Group>, saved: &HashMap<String, PersistedGroup>) {
+fn restore(
+    groups: &mut HashMap<String, Group>,
+    saved: &HashMap<String, PersistedGroup>,
+    same_boot: bool,
+) {
     let now = OffsetDateTime::now_utc();
     for (name, g) in groups.iter_mut() {
         let pg = match saved.get(name) {
             Some(pg) => pg,
             None => continue,
         };
-        g.winner = if pg.winner_id.is_empty() {
-            None
-        } else {
-            g.transports.iter().position(|tr| tr.key == pg.winner_id)
+        let by_key = |id: &str| {
+            if id.is_empty() {
+                None
+            } else {
+                g.transports.iter().position(|tr| tr.key == id)
+            }
         };
+        let winner = by_key(&pg.winner_id);
+        let carried_over = if g.kind == GroupKind::Peer && winner.is_none() {
+            by_key(&pg.carried_over_id)
+        } else {
+            None
+        };
+        g.winner = winner;
+        g.carried_over = carried_over;
         g.winner_since = pg.winner_since;
         g.last_confirmed_at = pg.confirmed_at;
         g.degraded = pg.degraded;
@@ -260,7 +318,8 @@ fn restore(groups: &mut HashMap<String, Group>, saved: &HashMap<String, Persiste
                     tr.consecutive_success = 0;
                     tr.consecutive_failure = 0;
                     tr.detail.clear();
-                    winner_static_address_changed |= g.winner == Some(i);
+                    winner_static_address_changed |=
+                        g.winner == Some(i) || g.carried_over == Some(i);
                 }
             }
         }
@@ -271,7 +330,7 @@ fn restore(groups: &mut HashMap<String, Group>, saved: &HashMap<String, Persiste
         // uplink. A missing current winner therefore invalidates the group
         // publication, while individually matched transports may still keep
         // their own counters.
-        if g.winner.is_none() && !g.last_published_addr.is_empty() {
+        if g.winner.is_none() && g.carried_over.is_none() && !g.last_published_addr.is_empty() {
             g.winner_since = None;
             g.last_published_addr.clear();
             g.last_confirmed_at = None;
@@ -284,12 +343,41 @@ fn restore(groups: &mut HashMap<String, Group>, saved: &HashMap<String, Persiste
             // one that has not yet passed a probe; the next probe chooses
             // and publishes the declared address normally.
             g.winner = None;
+            g.carried_over = None;
             g.winner_since = None;
             g.last_published_addr.clear();
             g.last_confirmed_at = None;
             g.degraded = true;
         }
+
+        if !same_boot {
+            forget_liveness(g);
+        }
     }
+}
+
+/// TF-7: what a restore into a NEW boot keeps and what it drops. Liveness is
+/// dropped whole -- every transport's state and both threshold counters,
+/// because a count of two failures from the previous boot's shutdown is as
+/// much a claim about a vanished network as "up" is -- and so is the winner,
+/// which is a choice made on that liveness. The published address survives
+/// as a carried-over entry owned by the transport that last won, under the
+/// STALE-2 bound already applied above. Addresses a provider discovered
+/// (`current_address` of a dynamic transport) and `last_success_at` are
+/// observations with their own age, not liveness, and are kept.
+fn forget_liveness(g: &mut Group) {
+    for tr in &mut g.transports {
+        tr.state = TransportState::Unknown;
+        tr.consecutive_success = 0;
+        tr.consecutive_failure = 0;
+    }
+    let previous_winner = g.winner.take();
+    g.winner_since = None;
+    g.carried_over = if g.kind == GroupKind::Peer && !g.last_published_addr.is_empty() {
+        previous_winner.or(g.carried_over)
+    } else {
+        None
+    };
 }
 
 /// STALE-2, the half everyone forgets: the age bound applies to state
@@ -326,6 +414,7 @@ fn expire_restored_last_known_good(name: &str, g: &mut Group, now: OffsetDateTim
     );
     g.last_published_addr.clear();
     g.winner = None;
+    g.carried_over = None;
 }
 
 fn dump(groups: &HashMap<String, Group>) -> HashMap<String, PersistedGroup> {
@@ -341,6 +430,10 @@ fn dump(groups: &HashMap<String, Group>) -> HashMap<String, PersistedGroup> {
             confirmed_at: g.last_confirmed_at,
             degraded: g.degraded,
             last_published_address: g.last_published_addr.clone(),
+            carried_over_id: g
+                .carried_over
+                .map(|c| g.transports[c].key.clone())
+                .unwrap_or_default(),
             transports: Vec::with_capacity(g.transports.len()),
         };
         for tr in &g.transports {
@@ -372,7 +465,7 @@ mod tests {
 
     use time::format_description::well_known::Rfc3339;
 
-    use super::super::tests::{add_transport, ago, new_peer_group, new_test_engine};
+    use super::super::tests::{add_transport, ago, new_peer_group, new_test_engine, TEST_BOOT_ID};
     use super::super::{Engine, EngineState, Group, GroupKind};
     use crate::config;
     use crate::publish::{HostsPublisher, RoutePublisher};
@@ -382,7 +475,9 @@ mod tests {
     /// `confirmedAt` shows up here as a failing restore instead of as a
     /// silently unbounded entry in production. `consecutiveFailure` is the
     /// real incident's count, not decoration -- it is what a peer that has
-    /// been unreachable for eleven days actually looks like on disk.
+    /// been unreachable for eleven days actually looks like on disk. The
+    /// file names the test engine's own boot: these tests are about a
+    /// RESTART; what a reboot changes is tested separately (TF-7).
     fn write_state_json(
         path: &std::path::Path,
         addr: &str,
@@ -401,6 +496,7 @@ mod tests {
             path,
             format!(
                 r#"{{
+  "bootId": "{TEST_BOOT_ID}",
   "peers": {{
     "host-b": {{
       "winnerId": "{addr}",
@@ -443,7 +539,7 @@ mod tests {
             uplinks: HashMap::new(),
             ..Default::default()
         };
-        Engine::load_state(&eng.state_path, &mut state);
+        Engine::load_state(&eng.state_path, &mut state, TEST_BOOT_ID);
         *eng.state.lock().unwrap() = state;
         (eng, dir)
     }
@@ -600,7 +696,7 @@ mod tests {
             uplinks: HashMap::new(),
             ..Default::default()
         };
-        Engine::load_state(&dir.path().join("state.json"), &mut fresh);
+        Engine::load_state(&dir.path().join("state.json"), &mut fresh, TEST_BOOT_ID);
         assert_eq!(
             fresh.peers["host-b"]
                 .last_confirmed_at
@@ -642,7 +738,7 @@ mod tests {
             uplinks: HashMap::new(),
             ..Default::default()
         };
-        Engine::load_state(&dir.path().join("state.json"), &mut fresh);
+        Engine::load_state(&dir.path().join("state.json"), &mut fresh, TEST_BOOT_ID);
 
         let restored = &fresh.peers["host-b"];
         assert_eq!(restored.winner, Some(overlay_now_first));
@@ -680,7 +776,7 @@ mod tests {
             ..Default::default()
         };
 
-        Engine::load_state(&path, &mut state);
+        Engine::load_state(&path, &mut state, TEST_BOOT_ID);
         let restored = &state.peers["host-b"];
         assert_eq!(restored.winner, None);
         assert_eq!(restored.last_published_addr, "");
@@ -736,7 +832,7 @@ mod tests {
             uplinks: HashMap::new(),
             ..Default::default()
         };
-        Engine::load_state(&path, &mut state);
+        Engine::load_state(&path, &mut state, TEST_BOOT_ID);
 
         let g = &state.peers["host-b"];
         assert_eq!(g.winner, None);
@@ -770,7 +866,7 @@ mod tests {
             uplinks: HashMap::from([("internet".to_string(), g)]),
             ..Default::default()
         };
-        Engine::load_state(&path, &mut state);
+        Engine::load_state(&path, &mut state, TEST_BOOT_ID);
 
         assert_eq!(
             state.uplinks["internet"].last_published_addr, "192.0.2.10",
@@ -801,7 +897,7 @@ mod tests {
             uplinks: HashMap::new(),
             ..Default::default()
         };
-        Engine::load_state(&path, &mut state);
+        Engine::load_state(&path, &mut state, TEST_BOOT_ID);
 
         let group = &state.peers["host-b"];
         let restored = &group.transports[transport];
@@ -824,7 +920,7 @@ mod tests {
         let path = dir.path().join("state.json");
         std::fs::write(
             &path,
-            r#"{"peers":{"host-b":{"winnerId":"test-dynamic","degraded":false,
+            r#"{"bootId":"test-boot-0001","peers":{"host-b":{"winnerId":"test-dynamic","degraded":false,
                "lastPublishedAddress":"100.64.42.10",
                "transports":[{"id":"test-dynamic","state":"up","consecutiveSuccess":7,"address":"100.64.42.10"}]}},"uplinks":{}}"#,
         )
@@ -837,7 +933,7 @@ mod tests {
             uplinks: HashMap::new(),
             ..Default::default()
         };
-        Engine::load_state(&path, &mut state);
+        Engine::load_state(&path, &mut state, TEST_BOOT_ID);
 
         let group = &state.peers["host-b"];
         let restored = &group.transports[transport];
@@ -868,6 +964,7 @@ mod tests {
             last_state_write: std::sync::Mutex::new(None),
             last_status_write: std::sync::Mutex::new(None),
             initialized: std::sync::atomic::AtomicBool::new(false),
+            boot_id: TEST_BOOT_ID.to_string(),
         };
         let mut g = new_peer_group("host-b", 0, config::ON_ALL_DOWN_LAST_KNOWN_GOOD);
         g.last_published_addr = "192.0.2.10".into();

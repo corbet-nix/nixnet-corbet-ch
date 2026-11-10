@@ -401,6 +401,43 @@ exact structure that decides which address a host publishes.
 Not: a cold start is not a failure. A transport with no restored state runs its thresholds from zero, costs one
 detection interval, and cannot be wrong.
 
+### TF-7 — transport liveness is earned in this boot, never restored across a reboot
+**GIVEN** a state file written in an earlier boot (its recorded boot id differs from this one, or it records
+none), **THEN** every transport starts unknown with both threshold counters at zero, no group has a winner, and
+nothing counts as up until a probe of this boot has met the up threshold. The previously published address is
+kept, under `STALE-2`, as a carried-over entry: it stays published until this boot elects a transport, and is
+withdrawn — under either `onAllDown` policy — as soon as its own transport has gone down in this boot. A restart
+inside one boot restores liveness as before.
+
+Why: observed 2026-11-10 on a laptop's first NFS mount of the boot. Both transports of `server` came back as up,
+with two failures each from the shutdown; the first probes (no Wi-Fi lease yet) took both down, the winner moved
+onto the overlay on the way, and `lastKnownGood` kept the overlay address. `network-online` was reached 0.3 s
+later, the mount resolved the overlay and waited its whole timeout for a tunnel that came up 12 s after the LAN
+had recovered. "Up" and "two failures so far" are claims about a network that ended with the previous boot.
+
+Not: the published address is not liveness. It is evidence with its own confirmation time and bound, and the
+boot seed already publishes it before the daemon starts; dropping it would turn a correct seed into a resolver
+miss. One missed probe does not withdraw it: "failed in this boot" means down through its own threshold.
+
+### TF-8 — one tick is decided once, and never fails over onto a failing transport
+**GIVEN** transports of one subject whose probes belong to the same schedule slot (every worker probes on the
+grid `start + k × interval`, so equal intervals always share slots and the first tick after a start is shared by
+all), **THEN** the winner is chosen once, after the last of those results is applied — never on an intermediate
+state in which some results of the tick are counted and others are not. **AND** the winner only ever moves to a
+transport whose own latest probe succeeded; while every up transport has a fresh failure and the current winner is
+not up, the subject holds (nothing is re-pointed) until a result clears or condemns the candidate.
+
+Why: applied one at a time, the boot trace in `TF-7` moved the winner onto the overlay 3 ms before the overlay's
+own failure — measured in the same tick — was applied, and `lastKnownGood` then pinned an address no probe of
+that boot had confirmed. Waiting for the tick closes the aligned case; refusing a failover onto a transport whose
+latest probe failed closes the unaligned one (different intervals, a late result), so `lastKnownGood` can only
+ever hold an address that was the winner while its probe was succeeding.
+
+Not: nobody waits for anybody. A slow or hung probe still never delays another transport's cadence; it delays
+only the decision its own result belongs to, by at most its own timeout, and a later tick of a sibling decides
+without it. Not an escape delay either: a failed winner is still left at once for any up transport whose latest
+probe succeeded (`TF-1`); the hold lasts at most the candidate's down threshold.
+
 ## Publication — one writer, one file
 ### PUB-1 — the daemon owns the published hosts file; activation never rewrites it
 **GIVEN** a system activation while the daemon is running, **THEN** the file's content is unchanged by the
