@@ -2,8 +2,25 @@
   "schema": 1,
   "generator": "ccid render v1",
   "tool_revision": "",
-  "manifest_sha256": "a3717b11ee536b0a0a15bf078bd226d0c0f3165ab41945e8fde16626371df6b2",
+  "manifest_sha256": "c75ddca3a98d27d98d578e4f649dcef3de2ff5232560d45ccea13b6aaecc8c4d",
   "jobs": {
+    "heavy": {
+      "job": "heavy",
+      "scheduler": "forgejo",
+      "checks": [
+        "all-systems"
+      ],
+      "workflow": "heavy",
+      "command": [
+        "bash",
+        ".ci/run-cached.sh"
+      ],
+      "runs_on": "linux",
+      "events": [
+        "manual"
+      ],
+      "archive_inputs": true
+    },
     "verify": {
       "job": "verify",
       "scheduler": "forgejo",
@@ -11,7 +28,6 @@
         "native",
         "eval",
         "list",
-        "all-systems",
         "package",
         "rust",
         "firewall-kernel-boundary"
@@ -22,9 +38,6 @@
         ".ci/run-cached.sh"
       ],
       "runs_on": "linux",
-      "events": [
-        "manual"
-      ],
       "archive_inputs": true
     }
   }

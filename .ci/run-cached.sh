@@ -6,10 +6,10 @@ exec 2>&1
 : "${CI_COMMIT_SHA:?Missing verified source revision}"
 : "${CI_REPOSITORY_URL:?Missing canonical repository identity}"
 : "${CHECKS:?Missing declared check selection}"
-if [ "$CHECKS" != "native,eval,list,all-systems,package,rust,firewall-kernel-boundary" ]; then
-  echo "CHECKS must be exactly 'native,eval,list,all-systems,package,rust,firewall-kernel-boundary', got: $CHECKS" >&2
-  exit 2
-fi
+case "$CHECKS" in
+  "native,eval,list,package,rust,firewall-kernel-boundary"|all-systems) ;;
+  *) echo "CHECKS must be exactly 'native,eval,list,package,rust,firewall-kernel-boundary' or 'all-systems', got: $CHECKS" >&2; exit 2 ;;
+esac
 cache_root=${CI_CACHE_ROOT:-${CARGO_HOME:-}}
 [[ $cache_root = /* ]] || { echo 'An absolute persistent CI_CACHE_ROOT or CARGO_HOME is required' >&2; exit 2; }
 namespace=$(printf '%s' "$CI_REPOSITORY_URL" | sha256sum | cut -c1-24)
@@ -43,17 +43,7 @@ nix --version
 moon --version
 proto --version
 nix flake metadata --no-update-lock-file
-"$CCID_BIN" cached --repo "$PWD" --check native
-test -s ".ccid/results/native.jsonl"
-"$CCID_BIN" cached --repo "$PWD" --check eval
-test -s ".ccid/results/eval.jsonl"
-"$CCID_BIN" cached --repo "$PWD" --check list
-test -s ".ccid/results/list.jsonl"
-"$CCID_BIN" cached --repo "$PWD" --check all-systems
-test -s ".ccid/results/all-systems.jsonl"
-"$CCID_BIN" cached --repo "$PWD" --check package
-test -s ".ccid/results/package.jsonl"
-"$CCID_BIN" cached --repo "$PWD" --check rust
-test -s ".ccid/results/rust.jsonl"
-"$CCID_BIN" cached --repo "$PWD" --check firewall-kernel-boundary
-test -s ".ccid/results/firewall-kernel-boundary.jsonl"
+for check in ${CHECKS//,/ }; do
+  "$CCID_BIN" cached --repo "$PWD" --check "$check"
+  test -s ".ccid/results/$check.jsonl"
+done
