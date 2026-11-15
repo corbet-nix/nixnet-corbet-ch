@@ -181,7 +181,7 @@ impl RoutePublisher {
 
     /// The empty-string case is the hand-written-config path, where the
     /// config loader has nothing from Nix to substitute.
-    fn ip(&self) -> &str {
+    pub(crate) fn ip(&self) -> &str {
         if self.ip_path.is_empty() {
             "ip"
         } else {

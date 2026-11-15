@@ -190,6 +190,26 @@ let
           description = "Lower number = more preferred, among currently-healthy candidates.";
         };
 
+        gatewayPriority = mkOption {
+          type = types.attrsOf types.int;
+          default = { };
+          example = {
+            "1c:ed:6f:82:14:65" = 90;
+          };
+          description = ''
+            Uplink transports only. Maps the MAC address (`xx:xx:xx:xx:xx:xx`)
+            of the IPv4 default gateway this transport's `interface` currently
+            routes through to a priority that REPLACES `priority` for ranking
+            while that gateway is in use (read from the kernel's route and
+            neighbour tables; no SSID, no NetworkManager). Use it to rank a
+            link differently on one known network, e.g. a laptop's Wi-Fi
+            below its modem behind the home router. An override must not equal
+            any other transport's `priority` or override in the same uplink
+            (ties make the ranking arbitrary); the daemon rejects the config
+            otherwise. Not part of the derived transport id.
+          '';
+        };
+
         providerId = mkOption {
           type = types.nullOr types.str;
           default = null;

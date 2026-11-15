@@ -22,6 +22,10 @@ pub struct StatusTransport {
     pub state: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
+    /// The priority the transport ranks by right now (its `gatewayPriority`
+    /// override when one applies, else its static `priority`).
+    #[serde(default)]
+    pub priority: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

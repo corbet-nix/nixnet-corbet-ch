@@ -520,6 +520,28 @@ only the decision its own result belongs to, by at most its own timeout, and a l
 without it. Not an escape delay either: a failed winner is still left at once for any up transport whose latest
 probe succeeded (`TF-1`); the hold lasts at most the candidate's down threshold.
 
+### TF-9 — an uplink may rank by the gateway it is behind
+**GIVEN** an uplink transport with a `gatewayPriority` map, **THEN** while the MAC address of the IPv4 default
+gateway its interface routes through (kernel route and neighbour tables, observed at each probe) is a key of the
+map, the mapped value replaces `priority` everywhere the engine ranks or compares transports (winner selection,
+the `TF-7` carried-incumbent comparison, the published metric order of `TF-3`); with any other gateway, or none
+observable, the static `priority` applies. A lookup is no news unless it is a fact: when `ip` fails or hangs,
+and when the neighbour table has no MAC for the SAME gateway address the MAC was learnt for (a STALE entry
+expired, a FAILED re-probe), the known MAC stays; only "no default route through a gateway" or a different
+gateway address forgets it.
+
+Why sticky: every winner change rewrites the default routes, and each one breaks the open connections whose
+source address belongs to the other uplink, so one empty neighbour lookup at home must not move the ranking.
+
+Why: one laptop must put its 5G modem ahead of Wi-Fi only on the home network, whose router line the home server
+needs entirely, and keep the static order on every other Wi-Fi. The gateway's MAC is the one stable kernel fact
+that identifies "home" without an SSID or a network manager.
+
+Not: persisted. The observation is made again after every restart, so a MAC remembered from another network is
+never ranked on. Not part of the transport's identity (`TF-6`): changing the map moves no state. Not a tie
+breaker: an override equal to another transport's priority or override is rejected at load, because `TF-3`
+needs distinct ranks. The `TF-8` rules are untouched; an override only changes the number a candidate carries.
+
 ## Publication — one writer, one file
 ### PUB-1 — the daemon owns the published hosts file; activation never rewrites it
 **GIVEN** a system activation while the daemon is running, **THEN** the file's content is unchanged by the

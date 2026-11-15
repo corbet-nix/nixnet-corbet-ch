@@ -17,6 +17,7 @@
 //! each tick -- functionally identical, just addressed by key instead of
 //! by pointer.
 
+mod gateway;
 mod state;
 
 #[cfg(test)]
@@ -92,6 +93,28 @@ struct TransportRuntime {
     /// belong to one tick, and the group is decided once, after the last of
     /// them has reported.
     tick: Option<Instant>,
+    /// `gatewayPriority`: MAC (lowercase) of the gateway this transport's
+    /// interface routed through at its latest probe, `None` when unknown or
+    /// when no gatewayPriority is configured. Deliberately NOT persisted: a
+    /// restored transport has no observation until its first probe, and a
+    /// MAC remembered from before a reboot or a move would rank on a
+    /// network the machine may no longer be on.
+    gateway_mac: Option<String>,
+    /// The gateway address `gateway_mac` was learnt for: a later lookup of
+    /// the same address that finds no neighbour MAC keeps it (gateway.rs).
+    gateway_ip: Option<String>,
+}
+
+impl TransportRuntime {
+    /// The priority this transport ranks by right now: the `gatewayPriority`
+    /// override for the observed gateway, else the static `priority`.
+    fn effective_priority(&self) -> i64 {
+        self.gateway_mac
+            .as_ref()
+            .and_then(|mac| self.spec.gateway_priority.get(mac))
+            .copied()
+            .unwrap_or(self.spec.priority)
+    }
 }
 
 struct Group {
@@ -324,6 +347,8 @@ impl Engine {
                     probe_started_at: None,
                     next_probe_due: None,
                     tick: None,
+                    gateway_mac: None,
+                    gateway_ip: None,
                 });
             }
             peers.insert(
@@ -368,6 +393,8 @@ impl Engine {
                     probe_started_at: None,
                     next_probe_due: None,
                     tick: None,
+                    gateway_mac: None,
+                    gateway_ip: None,
                 });
             }
             uplinks.insert(
@@ -649,8 +676,18 @@ impl Engine {
             res.address.clear();
         }
 
+        // gatewayPriority: observe the gateway like the probe itself, outside
+        // the state lock (two short `ip` calls). Skipped entirely, and the
+        // transport's MAC left None, unless an override is configured.
+        let gateway_seen = if !spec.gateway_priority.is_empty() && !spec.interface.is_empty() {
+            Some(gateway::lookup(self.routes.ip(), &spec.interface))
+        } else {
+            None
+        };
+
         let observed_at = OffsetDateTime::now_utc();
         let mut state = self.state.lock().unwrap();
+        let mut priority_change: Option<(Option<String>, i64, i64)> = None;
         let (old_state, new_state, transition_count, tr_detail, address_changed, tick_pending);
         {
             let g = state.group_mut(kind, name);
@@ -668,6 +705,15 @@ impl Engine {
                     j != idx && (sibling.tick == tick || sibling.next_probe_due == tick)
                 });
             let tr = &mut g.transports[idx];
+            let old_priority = tr.effective_priority();
+            if let Some(seen) = gateway_seen {
+                let known = (tr.gateway_ip.take(), tr.gateway_mac.take());
+                (tr.gateway_ip, tr.gateway_mac) = gateway::fold(known, seen);
+            }
+            let new_priority = tr.effective_priority();
+            if new_priority != old_priority {
+                priority_change = Some((tr.gateway_mac.clone(), old_priority, new_priority));
+            }
             old_state = tr.state;
             if res.healthy {
                 tr.consecutive_failure = 0;
@@ -711,6 +757,17 @@ impl Engine {
         }
 
         drop(state);
+
+        // Logged before the decision it feeds, like the state transition.
+        if let Some((mac, old, new)) = priority_change {
+            logf!(
+                "transport={} gateway={} priority={}->{}",
+                tr_id,
+                mac.as_deref().unwrap_or("none"),
+                old,
+                new
+            );
+        }
 
         // The transition is logged before the decision it feeds, so the
         // journal reads cause before effect.
@@ -786,7 +843,7 @@ impl Engine {
                 .filter(|(_, tr)| tr.state == TransportState::Up)
                 .map(|(i, tr)| Candidate {
                     idx: i,
-                    priority: tr.spec.priority,
+                    priority: tr.effective_priority(),
                 })
                 .collect();
             candidates.sort_by_key(|c| c.priority);
@@ -952,7 +1009,7 @@ impl Engine {
                         let carried = &g.transports[c];
                         if carried.state == TransportState::Unknown
                             && carried.consecutive_failure == 0
-                            && carried.spec.priority < best.priority
+                            && carried.effective_priority() < best.priority
                         {
                             return match kind {
                                 GroupKind::Peer => Action::PublishPeers { passive: true },
@@ -1387,7 +1444,7 @@ fn uplink_ranking(g: &Group) -> Vec<publish::RankedInterface> {
     let mut order: Vec<usize> = (0..g.transports.len()).filter(|&i| i != winner).collect();
     order.sort_by_key(|&i| {
         let tr = &g.transports[i];
-        (tr.state != TransportState::Up, tr.spec.priority, i)
+        (tr.state != TransportState::Up, tr.effective_priority(), i)
     });
     order.insert(0, winner);
 
@@ -1466,6 +1523,7 @@ fn render_group(g: &Group) -> status::Group {
             status::StatusTransport {
                 state: tr.state.as_str().to_string(),
                 detail: tr.detail.clone(),
+                priority: tr.effective_priority(),
             },
         );
     }
@@ -1668,6 +1726,8 @@ mod tests {
             probe_started_at: None,
             next_probe_due: None,
             tick: None,
+            gateway_mac: None,
+            gateway_ip: None,
         });
         g.transports.len() - 1
     }
@@ -1703,6 +1763,8 @@ mod tests {
             probe_started_at: None,
             next_probe_due: None,
             tick: None,
+            gateway_mac: None,
+            gateway_ip: None,
         });
         g.transports.len() - 1
     }
@@ -2890,5 +2952,82 @@ mod tests {
             snapshot.uplinks["internet"].last_publish_error, "ip route replace: permission denied",
             "a route publication error disappeared from status.json"
         );
+    }
+
+    const HOME_ROUTER: &str = "1c:ed:6f:82:14:65";
+
+    /// Wi-Fi (static 10, 90 behind the home router) against a modem (50),
+    /// both Up. Returns the winner after one reconcile with the Wi-Fi
+    /// transport's observed gateway set to `mac`, plus the final ranking.
+    fn gateway_priority_outcome(mac: Option<&str>) -> (Option<usize>, Vec<String>) {
+        let (eng, _dir) = new_test_engine();
+        let mut g = new_uplink_group(0, 600, 100);
+        let wifi = add_uplink_transport(&mut g, 10, "wlp0s20f3");
+        let modem = add_uplink_transport(&mut g, 50, "wwan0");
+        assert_eq!((wifi, modem), (0, 1));
+        g.transports[wifi]
+            .spec
+            .gateway_priority
+            .insert(HOME_ROUTER.to_string(), 90);
+        g.transports[wifi].gateway_mac = mac.map(str::to_string);
+        for tr in &mut g.transports {
+            tr.state = TransportState::Up;
+        }
+        eng.state
+            .lock()
+            .unwrap()
+            .uplinks
+            .insert("internet".into(), g);
+        let mut state = eng.state.lock().unwrap();
+        eng.reconcile_locked(&mut state, GroupKind::Uplink, "internet");
+        let g = state.group(GroupKind::Uplink, "internet");
+        let ranked = uplink_ranking(g)
+            .iter()
+            .map(|r| r.interface.clone())
+            .collect();
+        (g.winner, ranked)
+    }
+
+    /// At home the observed gateway is a key, so the Wi-Fi's 90 replaces its
+    /// 10 and the modem (50) wins; the Wi-Fi ranks behind it.
+    #[test]
+    fn gateway_priority_makes_the_modem_win_behind_the_home_router() {
+        let (winner, ranked) = gateway_priority_outcome(Some(HOME_ROUTER));
+        assert_eq!(winner, Some(1));
+        assert_eq!(ranked, vec!["wwan0", "wlp0s20f3"]);
+    }
+
+    /// Any other network, or no observation at all: the static order stays.
+    #[test]
+    fn gateway_priority_is_inert_elsewhere_or_when_unknown() {
+        for mac in [Some("aa:bb:cc:dd:ee:ff"), None] {
+            let (winner, ranked) = gateway_priority_outcome(mac);
+            assert_eq!(winner, Some(0), "mac={mac:?}");
+            assert_eq!(ranked, vec!["wlp0s20f3", "wwan0"], "mac={mac:?}");
+        }
+    }
+
+    /// The non-winners are ordered by EFFECTIVE priority.
+    #[test]
+    fn uplink_ranking_orders_non_winners_by_effective_priority() {
+        let mut g = new_uplink_group(0, 600, 100);
+        let wifi = add_uplink_transport(&mut g, 10, "wlan0");
+        add_uplink_transport(&mut g, 50, "wwan0");
+        let wired = add_uplink_transport(&mut g, 20, "eth0");
+        for tr in &mut g.transports {
+            tr.state = TransportState::Up;
+        }
+        g.transports[wifi]
+            .spec
+            .gateway_priority
+            .insert(HOME_ROUTER.to_string(), 90);
+        g.transports[wifi].gateway_mac = Some(HOME_ROUTER.to_string());
+        g.winner = Some(wired);
+        let ranked: Vec<String> = uplink_ranking(&g)
+            .iter()
+            .map(|r| r.interface.clone())
+            .collect();
+        // wired wins; modem (50) now precedes wifi (effective 90).
+        assert_eq!(ranked, vec!["eth0", "wwan0", "wlan0"]);
     }
 }

@@ -110,6 +110,18 @@ nixnet.netbird = {
 `imports = [ inputs.nixnet.nixosModules.netbird-provider ];` alongside
 `.default` to pull in the provider.
 
+An uplink transport can rank differently behind a particular gateway with `gatewayPriority`: it maps the MAC
+address of the IPv4 default gateway the interface currently routes through to a priority that replaces
+`priority` while that gateway is in use. The MAC is read from the kernel's route and neighbour tables (no SSID,
+no NetworkManager), and the values must not tie with any other transport of the group. Here the Wi-Fi ranks
+below the 5G modem (50) only behind the home router, and keeps priority 10 on every other network:
+
+```nix
+{ interface = "wlp0s20f3"; priority = 10;
+  gatewayPriority."1c:ed:6f:82:14:65" = 90;   # home router: its line is needed elsewhere
+  probe = { method = "icmp"; target = "192.0.2.53"; bindToInterface = true; }; }
+```
+
 ## How it fits together
 
 ```

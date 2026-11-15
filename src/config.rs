@@ -10,7 +10,7 @@
 //! `testdata/nix-rendered-example.json`, the actual `nix eval`-captured
 //! fixture this port's regression test (`tests/config_test.rs`) reuses.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::Path;
 
@@ -107,6 +107,15 @@ pub struct Transport {
     #[serde(deserialize_with = "null_as_empty_string")]
     pub interface: String,
     pub priority: i64,
+    /// Uplink transports only. Maps the MAC address of the gateway this
+    /// transport's interface currently routes through to a priority that
+    /// REPLACES `priority` for ranking while that gateway is in use. This is
+    /// how a laptop ranks its modem above Wi-Fi on the home network (whose
+    /// router line the home server needs) and keeps the static order
+    /// everywhere else. Keys are lowercase `xx:xx:xx:xx:xx:xx` after load.
+    /// Like `priority` it is policy, not path, so it is deliberately NOT part
+    /// of the derived transport id (see `assign_transport_id`).
+    pub gateway_priority: BTreeMap<String, i64>,
     #[serde(deserialize_with = "null_as_empty_string")]
     pub provider_id: String,
     pub probe: Probe,
@@ -294,6 +303,12 @@ impl Config {
             }
             for t in uplink.transports.iter_mut() {
                 t.probe.apply_defaults(&default_probe);
+                // Lowercase the MAC keys so the engine can compare them with
+                // the kernel's (lowercase) neighbour-table spelling.
+                t.gateway_priority = std::mem::take(&mut t.gateway_priority)
+                    .into_iter()
+                    .map(|(mac, prio)| (mac.to_ascii_lowercase(), prio))
+                    .collect();
                 assign_transport_id(t);
             }
         }
@@ -345,6 +360,12 @@ impl Config {
             }
             validate_transport_ids("peer", name, &p.transports)?;
             for (i, t) in p.transports.iter().enumerate() {
+                if !t.gateway_priority.is_empty() {
+                    return Err(format!(
+                        "peer \"{}\" transport[{}]: gatewayPriority is only valid on uplink transports",
+                        name, i
+                    ));
+                }
                 validate_probe(&t.probe)
                     .map_err(|e| format!("peer \"{}\" transport[{}]: {}", name, i, e))?;
                 if !t.address.is_empty() && t.address.parse::<std::net::IpAddr>().is_err() {
@@ -402,6 +423,7 @@ impl Config {
                     name, u.publish.metric_step
                 ));
             }
+            validate_gateway_priorities(name, &u.transports)?;
             for (i, t) in u.transports.iter().enumerate() {
                 if t.interface.is_empty() {
                     return Err(format!(
@@ -471,6 +493,50 @@ fn assign_transport_id(t: &mut Transport) {
         hash = hash.wrapping_mul(0x100000001b3);
     }
     t.id = format!("auto-{hash:016x}");
+}
+
+/// True for exactly `xx:xx:xx:xx:xx:xx` with hex digits (either case).
+fn is_mac(s: &str) -> bool {
+    let parts: Vec<&str> = s.split(':').collect();
+    parts.len() == 6
+        && parts
+            .iter()
+            .all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// Checks every `gatewayPriority` of one uplink group. Keys must be MACs.
+/// An override value must not collide with any other transport's base
+/// priority or override in the group: TF-3 wants distinct ranks, and a tie
+/// would leave the winner (and the published metrics) arbitrary. Values of
+/// ONE transport may repeat among themselves -- only one is ever active.
+/// A transport's own base priority is also fine, since it is replaced, not
+/// added, when an override applies.
+fn validate_gateway_priorities(name: &str, transports: &[Transport]) -> Result<(), String> {
+    for (i, t) in transports.iter().enumerate() {
+        for (mac, value) in &t.gateway_priority {
+            if !is_mac(mac) {
+                return Err(format!(
+                    "uplink \"{}\" transport[{}]: gatewayPriority key {:?} is not a MAC address (xx:xx:xx:xx:xx:xx)",
+                    name, i, mac
+                ));
+            }
+            for (j, other) in transports.iter().enumerate() {
+                if i == j {
+                    continue;
+                }
+                let tie =
+                    other.priority == *value || other.gateway_priority.values().any(|v| v == value);
+                if tie {
+                    return Err(format!(
+                        "uplink \"{}\" transport[{}]: gatewayPriority {} for {} ties with transport[{}]; \
+                         equal priorities make the ranking arbitrary (TF-3)",
+                        name, i, value, mac, j
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_transport_ids(kind: &str, name: &str, transports: &[Transport]) -> Result<(), String> {
@@ -643,5 +709,60 @@ mod tests {
     fn an_omitted_metric_step_takes_the_default() {
         let cfg = load_str(&ONE_UPLINK.replace("%STEP%", "0")).expect("an omitted step must load");
         assert_eq!(cfg.uplinks["internet"].publish.metric_step, 10);
+    }
+
+    fn gp_cfg(wifi_extra: &str, modem_prio: i64) -> String {
+        format!(
+            r#"{{"uplinks":{{"internet":{{"transports":[
+              {{"interface":"wlan0","priority":10,{wifi_extra},"probe":{{"target":"192.0.2.53"}}}},
+              {{"interface":"wwan0","priority":{modem_prio},"probe":{{"target":"192.0.2.53"}}}}
+            ]}}}}}}"#
+        )
+    }
+
+    #[test]
+    fn gateway_priority_is_accepted_and_lowercased() {
+        let cfg = load_str(&gp_cfg(r#""gatewayPriority":{"1C:ED:6F:82:14:65":90}"#, 50))
+            .expect("valid map must load");
+        let t = &cfg.uplinks["internet"].transports[0];
+        assert_eq!(t.gateway_priority.get("1c:ed:6f:82:14:65"), Some(&90));
+        assert_eq!(t.gateway_priority.len(), 1);
+    }
+
+    #[test]
+    fn gateway_priority_does_not_change_the_derived_id() {
+        let a = load_str(&gp_cfg(r#""gatewayPriority":{}"#, 50)).unwrap();
+        let b = load_str(&gp_cfg(r#""gatewayPriority":{"1c:ed:6f:82:14:65":90}"#, 50)).unwrap();
+        assert_eq!(
+            a.uplinks["internet"].transports[0].id,
+            b.uplinks["internet"].transports[0].id
+        );
+    }
+
+    #[test]
+    fn gateway_priority_on_a_peer_transport_is_rejected() {
+        let err = load_str(
+            r#"{"peers":{"host":{"hostnames":["host"],"transports":[
+              {"address":"192.0.2.10","priority":10,"gatewayPriority":{"1c:ed:6f:82:14:65":90}}
+            ]}}}"#,
+        )
+        .expect_err("peer gatewayPriority must not load");
+        assert!(err.to_string().contains("gatewayPriority"), "{err}");
+    }
+
+    #[test]
+    fn gateway_priority_with_a_bad_mac_is_rejected() {
+        for bad in ["1c:ed:6f:82:14", "zz:ed:6f:82:14:65", "1ced.6f82.1465"] {
+            let extra = format!(r#""gatewayPriority":{{"{bad}":90}}"#);
+            let err = load_str(&gp_cfg(&extra, 50)).expect_err("bad MAC must not load");
+            assert!(err.to_string().contains("MAC"), "{err}");
+        }
+    }
+
+    #[test]
+    fn gateway_priority_tying_with_another_transport_is_rejected() {
+        let err = load_str(&gp_cfg(r#""gatewayPriority":{"1c:ed:6f:82:14:65":50}"#, 50))
+            .expect_err("a tie with the modem's base priority must not load");
+        assert!(err.to_string().contains("ties"), "{err}");
     }
 }
