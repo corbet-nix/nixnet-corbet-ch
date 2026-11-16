@@ -40,6 +40,12 @@ use crate::subprocess;
 
 const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How far above its target a colliding route is parked while another
+/// interface takes its metric (`park_collisions`). Far above every metric a
+/// ranking produces and above NetworkManager's connectivity penalty
+/// (+20000), so a parking spot is never anyone's real metric.
+const PARK_OFFSET: i64 = 1_000_000;
+
 /// One transport of a subject, in published rank order: index 0 is the
 /// winner, and each later entry is one `metric_step` less preferred.
 ///
@@ -172,11 +178,82 @@ impl RoutePublisher {
         metric_step: i64,
     ) -> Publication {
         let mut out = Publication::default();
+        let targets: Vec<i64> = (0..candidates.len())
+            .map(|i| metric_base + (i as i64) * metric_step)
+            .collect();
+        // One read per interface per tick (TF-2), all of them before the
+        // first write: the collision check needs every interface's table.
+        let mut tables: Vec<Result<Vec<IpRoute>, String>> = candidates
+            .iter()
+            .map(|c| self.show_default(&c.interface))
+            .collect();
+        self.park_collisions(&mut out, candidates, &targets, &mut tables);
         for (i, c) in candidates.iter().enumerate() {
-            let metric = metric_base + (i as i64) * metric_step;
-            self.reprioritize(&mut out, &c.interface, metric, c.healthy);
+            let existing = std::mem::replace(&mut tables[i], Ok(Vec::new()));
+            self.reprioritize(&mut out, &c.interface, targets[i], c.healthy, existing);
         }
         out
+    }
+
+    /// The kernel identifies an IPv4 route by prefix, TOS, table and METRIC
+    /// -- not by device. So `route replace default ... dev B metric M`
+    /// REPLACES interface A's default route when A sits on M, instead of
+    /// adding B's beside it, and A is left with no default route at all
+    /// until its DHCP client or NetworkManager notices. Every winner swap
+    /// is exactly that shape: the new winner is promoted to the metric the
+    /// ex-winner still holds (Elitebook, 2026-11-16: the demoted Wi-Fi had
+    /// no default route for 40 s, so its probe failed and the standby path
+    /// was gone).
+    ///
+    /// `reprioritize` walks the ranking in order, so a candidate k only
+    /// collides with the target of an EARLIER candidate: the later ones
+    /// have not moved yet, and an earlier one has already left the metric k
+    /// will take. Such a route is first parked on a metric of its own
+    /// (`PARK_OFFSET` above its target), added before the old one is
+    /// deleted, so the host keeps a default route throughout; its turn in
+    /// the main walk then moves it from the parking metric to its target.
+    /// `tables` is updated to what the kernel now holds, so the walk needs
+    /// no second read.
+    fn park_collisions(
+        &self,
+        out: &mut Publication,
+        candidates: &[RankedInterface],
+        targets: &[i64],
+        tables: &mut [Result<Vec<IpRoute>, String>],
+    ) {
+        for (k, c) in candidates.iter().enumerate().skip(1) {
+            // A read error is reported by `reprioritize` on this interface's turn.
+            let Ok(routes) = &mut tables[k] else {
+                continue;
+            };
+            for r in routes.iter_mut() {
+                let m = r.metric();
+                if !targets[..k].contains(&m) {
+                    continue;
+                }
+                let park = (targets[k] + PARK_OFFSET).to_string();
+                let from = m.to_string();
+                let mut add = vec!["route", "replace", "default"];
+                let mut del = vec!["route", "del", "default"];
+                if let Some(gw) = &r.gateway {
+                    add.extend_from_slice(&["via", gw]);
+                    del.extend_from_slice(&["via", gw]);
+                }
+                add.extend_from_slice(&["dev", &c.interface, "metric", &park]);
+                del.extend_from_slice(&["dev", &c.interface, "metric", &from]);
+                // Not parked = not deleted: the replace on the earlier
+                // candidate's turn may then clobber it, which is the old
+                // behaviour, never worse.
+                if let Err(e) = self.run(&add) {
+                    out.fail(e);
+                    continue;
+                }
+                if let Err(e) = self.run(&del) {
+                    out.fail(e);
+                }
+                r.metric = Some(targets[k] + PARK_OFFSET);
+            }
+        }
     }
 
     /// The empty-string case is the hand-written-config path, where the
@@ -192,8 +269,15 @@ impl RoutePublisher {
     /// Moves `iface`'s default route to `metric`, preserving its gateway.
     /// Records the move (or the failure) in `out`; writes nothing when the
     /// live table already says exactly this.
-    fn reprioritize(&self, out: &mut Publication, iface: &str, metric: i64, healthy: bool) {
-        let existing = match self.show_default(iface) {
+    fn reprioritize(
+        &self,
+        out: &mut Publication,
+        iface: &str,
+        metric: i64,
+        healthy: bool,
+        existing: Result<Vec<IpRoute>, String>,
+    ) {
+        let existing = match existing {
             Ok(e) => e,
             Err(e) => return out.fail(e),
         };
@@ -684,9 +768,9 @@ pub(crate) mod tests {
             invocations(dir.path()),
             vec![
                 argv("-j route show default dev eth0"),
+                argv("-j route show default dev wlan0"),
                 argv("route replace default via 192.168.1.1 dev eth0 metric 100"),
                 argv("route del default via 192.168.1.1 dev eth0 metric 600"),
-                argv("-j route show default dev wlan0"),
                 argv("route replace default via 10.7.0.1 dev wlan0 metric 150"),
                 argv("route del default via 10.7.0.1 dev wlan0 metric 700"),
             ]
@@ -724,22 +808,35 @@ pub(crate) mod tests {
         );
 
         assert!(out.error.is_none(), "unexpected error: {:?}", out.error);
+        // eth0 still holds 100, the metric wlan0 is promoted to: it is
+        // parked first, or wlan0's replace would overwrite it (IPv4 keys a
+        // route by metric, not by device), and it moves on from the parking
+        // metric on its own turn. Every interface is read once, up front.
         assert_eq!(
             invocations(dir.path()),
             vec![
                 argv("-j route show default dev wlan0"),
+                argv("-j route show default dev eth0"),
+                argv("route replace default via 192.168.1.1 dev eth0 metric 1000150"),
+                argv("route del default via 192.168.1.1 dev eth0 metric 100"),
                 argv("route replace default via 10.7.0.1 dev wlan0 metric 100"),
                 argv("route del default via 10.7.0.1 dev wlan0 metric 150"),
-                argv("-j route show default dev eth0"),
                 argv("route replace default via 192.168.1.1 dev eth0 metric 150"),
-                argv("route del default via 192.168.1.1 dev eth0 metric 100"),
+                argv("route del default via 192.168.1.1 dev eth0 metric 1000150"),
             ]
         );
 
         let metrics = published_metrics(dir.path());
-        assert_eq!(metrics, vec![("wlan0".into(), 100), ("eth0".into(), 150)]);
+        assert_eq!(
+            metrics,
+            vec![
+                ("eth0".into(), 1_000_150),
+                ("wlan0".into(), 100),
+                ("eth0".into(), 150)
+            ]
+        );
         assert!(
-            metrics[0].1 < metrics[1].1,
+            metrics[1].1 < metrics[2].1,
             "the new winner is not strictly cheaper than the ex-winner: {metrics:?}"
         );
 

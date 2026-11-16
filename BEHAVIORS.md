@@ -442,6 +442,14 @@ possibly the dead one. Demoting the loser is not a detail of metric failover; it
 Not: nixnet does not delete the loser's route. Deleting a default a foreign DHCP client installed puts the host
 one renew away from a fight nixnet loses.
 
+Not by overwriting it either. IPv4 identifies a route by prefix, TOS, table and metric, not by device, so
+promoting the winner with `replace default ... metric <base>` while the loser still sits on `<base>` REPLACES the
+loser's route: the loser is left with none until its DHCP client or NetworkManager restores one (Elitebook,
+2026-11-16: 40 s without a Wi-Fi default, its probe red, no standby). A transport whose route sits on the target
+metric of a transport ranked above it is therefore parked first on a metric of its own (target + 1 000 000), added
+before the old one is deleted, and moved to its target on its own turn. Proved against a real kernel in a network
+namespace: the single `replace` left two routes on the winner's device, the parked swap one per device.
+
 ### TF-4 — the kernel is driven through netlink, never through a shelled-out command
 **GIVEN** a route publication, **THEN** it is one netlink transaction, needs no external binary at runtime, and
 on failure reports the kernel's error verbatim, fails the tick and reddens the subject rather than being
