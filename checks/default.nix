@@ -962,10 +962,9 @@ let
     }
   ];
   yggUnit = yggCfg.systemd.services.yggdrasil-ng;
-  yggPrep = builtins.readFile yggUnit.serviceConfig.ExecStartPre;
-  yggDeclaredPath = builtins.head (builtins.match ".*(/nix/store/[a-z0-9]+-yggdrasil-ng-declared.toml).*" yggPrep);
-  yggDeclared = builtins.readFile yggDeclaredPath;
-  yggRoutes = builtins.readFile yggUnit.serviceConfig.ExecStartPost;
+  yggR = yggCfg.nixnet.yggdrasilNg.rendered;
+  yggDeclared = yggR.declared;
+  yggRoutes = yggR.routeMtuCmds;
   yggBad = evalModules [
     (moduleDir + "/yggdrasil-ng.nix")
     {
@@ -984,15 +983,13 @@ let
       yggUnit.environment.YGG_NOTSENT_LOWAT == "16384"
     ) (builtins.toJSON yggUnit.environment))
     (check "yggdrasil-ng: closed mesh (top-level empty multicast list, admin on a unix socket only, the allowed key)" (
-      lib.hasInfix "multicast_interfaces = []" yggDeclared
-      && !(lib.hasInfix "[[multicast_interfaces]]" yggDeclared)
-      && lib.hasInfix "admin_listen = \"unix:///run/yggdrasil-ng/admin.sock\"" yggDeclared
-      && !(lib.hasInfix "tcp://" (builtins.concatStringsSep "\n" (builtins.filter (l: lib.hasPrefix "admin_listen" l) (lib.splitString "\n" yggDeclared))))
-      && lib.hasInfix "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" yggDeclared
-      && lib.hasInfix "if_mtu = 65535" yggDeclared
-    ) yggDeclared)
+      yggDeclared.multicast_interfaces == [ ]
+      && yggDeclared.admin_listen == "unix:///run/yggdrasil-ng/admin.sock"
+      && yggDeclared.allowed_public_keys == [ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ]
+      && yggDeclared.if_mtu == 65535
+    ) (builtins.toJSON yggDeclared))
     (check "yggdrasil-ng: the private key never enters the declared config" (
-      !(lib.hasInfix "private_key" yggDeclared)
+      !(yggDeclared ? private_key)
     ) "private_key found in the store config")
     (check "yggdrasil-ng: inbound allows render as source-filtered ip6tables rules, the listener port is opened" (
       lib.hasInfix "ip6tables -A nixos-fw -i ygg -s 200:1111:2222:3333:4444:5555:6666:7777/128 -p tcp --dport 4318 -j nixos-fw-accept" yggCfg.networking.firewall.extraCommands

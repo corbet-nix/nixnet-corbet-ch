@@ -35,7 +35,7 @@ let
   toml = pkgs.formats.toml { };
 
   # Everything of the node's configuration except the private key (added at start).
-  declared = toml.generate "yggdrasil-ng-declared.toml" (
+  declaredAttrs =
     {
       peers = cfg.peers;
       listen = cfg.listen;
@@ -47,8 +47,8 @@ let
       # root-only unix socket (mode 0600 in a 0700 runtime directory), no TCP listener
       admin_listen = "unix://${runDir}/admin.sock";
     }
-    // lib.optionalAttrs (cfg.groupPassword != null) { group_password = cfg.groupPassword; }
-  );
+    // lib.optionalAttrs (cfg.groupPassword != null) { group_password = cfg.groupPassword; };
+  declared = toml.generate "yggdrasil-ng-declared.toml" declaredAttrs;
 
   identity = "${cfg.stateDir}/identity.toml";
   runDir = "/run/yggdrasil-ng";
@@ -199,6 +199,12 @@ in
       description = "Per-peer route MTU (peer address to MTU), for peers behind a slow link; the TCP MSS follows (MTU - 60).";
     };
 
+    rendered = lib.mkOption {
+      internal = true;
+      readOnly = true;
+      description = "The values the unit is rendered from, as plain data (the checks read these: reading the generated files would need a build at evaluation time).";
+    };
+
     access = lib.mkOption {
       type = lib.types.listOf accessType;
       default = [ ];
@@ -209,6 +215,11 @@ in
   config = lib.mkIf cfg.enable (
     lib.mkMerge [
       {
+        nixnet.yggdrasilNg.rendered = {
+          declared = declaredAttrs;
+          inherit routeMtuCmds;
+        };
+
         assertions = [
           {
             assertion = cfg.allowedPublicKeys != [ ] || (cfg.peers == [ ] && cfg.listen == [ ]);
