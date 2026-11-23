@@ -221,13 +221,27 @@ which?
   model, keyed on the key-derived Yggdrasil addresses. That is
   `nixnet.firewall`'s territory.
 
+- *Round 2 (same pair, 1000 idle pings plus pings under 4-stream load):* Yggdrasil-ng at its
+  default TUN MTU 65535 reached 2.51 Gbit/s on one stream (NetBird 1.15) at about a quarter of
+  NetBird's host CPU per GB above the raw baseline, with 2 MiB idle and at most 21 MiB under load.
+  Its price is latency: p99 15 ms idle (NetBird 5) and 114 ms under load (NetBird 25). At MTU 1420
+  it collapses to 0.2 Gbit/s, so it must keep 65535. Userspace wireguard-go with offloads is no fix
+  for NetBird (0.77 Gbit/s on four streams, 192-235 MiB under load, p99 139 ms under load); Nebula
+  tuned (four routines, MTU 1400) still does about 0.5 Gbit/s.
+- *Hole punching for Yggdrasil-ng:* yggdrasil-jumper's admin calls match Yggdrasil-ng's in names and
+  shapes. The blocker is framing: ng expects newline-terminated requests, and yggdrasilctl/jumper
+  send bare JSON. With a newline-appending shim the jumper connects. The fix is about 10 lines in ng.
+  Only TCP bridges (no QUIC in ng); untested through a real NAT.
+- *TUN-less Yggdrasil-ng:* upstream PR #43 (opened 2026-11-03, "library mode": smoltcp userspace
+  stack, SOCKS5, forwarding, no TUN, no root) is open and unmerged.
+
 **Candidates:**
 
 - Yggdrasil-go 0.5.15 over TCP/TLS and QUIC;
 - Yggdrasil-ng 0.3.2: Rust, CKR back (works), no QUIC or multicast yet, no
   interop with yggdrasil-go;
 - yggdrasil-jumper 0.4.2;
-- Nebula: certificate groups drive its firewall, lighthouses for discovery
+- Nebula (out after round 2: about 0.5 Gbit/s even tuned): certificate groups drive its firewall, lighthouses for discovery
   and hole punching, `unsafe_routes`, an iOS app;
 - EasyTier: the nixpkgs build needs glibc 2.39; a static build is needed
   for old-glibc boxes.
@@ -246,8 +260,9 @@ also measured at MTU 1420 on a test pair. Each proof covers subnet routing
 and Nebula's `unsafe_routes`. All test-only: transient units, test keys,
 removed afterwards.
 
-**Status:** open. Measured on one same-datacenter pair; still open: Yggdrasil-ng's
-latency tail, NAT hole punching for it, mobile clients, a lossy home line, Nebula
-tuned, idle traffic with many peers. When it closes, the finding goes to
+**Status:** open. Measured on one same-datacenter pair. Yggdrasil-ng leads; still open: its
+latency tail (an upstream transport or queueing change), hole punching through a real
+NAT, the TUN-less mode (PR #43), a lossy home line, idle traffic with many peers, and a
+long soak run. When it closes, the finding goes to
 `../studies/`, and the chosen overlay becomes a provider next to
 `netbird-provider` (or NetBird gets its tuning).
