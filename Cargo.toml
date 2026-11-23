@@ -38,7 +38,7 @@ time = { version = "0.3", default-features = false, features = ["formatting", "p
 # construction for the ICMP prober. socket2 is the standard, well-maintained
 # crate for this -- a thin, safe wrapper over the same setsockopt(2) Go's
 # syscall.SetsockoptString call makes.
-socket2 = { version = "0.5", features = ["all"] }
+socket2 = { version = "0.6", features = ["all"] }
 
 # Raw errno / sockaddr plumbing socket2 doesn't cover on its own (ICMP
 # recvfrom's peer-address comparison).
