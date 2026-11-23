@@ -249,7 +249,7 @@ in
           ingestForward = lib.optionalAttrs ingest.enable {
             inherit (ingest) address port target allowFrom;
             listen = "${ingest.address}:${toString ingest.port}";
-            forwardTo = "[${ingest.target}]:${toString ingest.port}";
+            forwardTo = "${ingest.target}:${toString ingest.port}"; # systemd-socket-proxyd splits at the last colon and cannot take brackets
           };
         };
 
@@ -362,7 +362,7 @@ in
           description = "Ingest forwarder into the mesh";
           after = [ "yggdrasil-ng.service" ];
           serviceConfig = {
-            ExecStart = "${pkgs.systemd}/lib/systemd/systemd-socket-proxyd [${ingest.target}]:${toString ingest.port}";
+            ExecStart = "${pkgs.systemd}/lib/systemd/systemd-socket-proxyd ${ingest.target}:${toString ingest.port}";
             DynamicUser = true;
             PrivateTmp = true;
             PrivateDevices = true;

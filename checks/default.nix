@@ -998,10 +998,10 @@ let
     }
   ];
   yggResults = [
-    (check "yggdrasil-ng ingestForward: the socket binds the node address only, the target is the mesh address in brackets" (
+    (check "yggdrasil-ng ingestForward: the socket binds the node address only, the target is the mesh address, unbracketed (socket-proxyd splits at the last colon)" (
       yggCfg.systemd.sockets.yggdrasil-ingest.listenStreams == [ "192.0.2.11:4318" ]
-      && yggR.ingestForward.forwardTo == "[200:bbbb::1]:4318"
-      && lib.hasSuffix "systemd-socket-proxyd [200:bbbb::1]:4318" yggCfg.systemd.services.yggdrasil-ingest.serviceConfig.ExecStart
+      && yggR.ingestForward.forwardTo == "200:bbbb::1:4318"
+      && lib.hasSuffix "systemd-socket-proxyd 200:bbbb::1:4318" yggCfg.systemd.services.yggdrasil-ingest.serviceConfig.ExecStart
     ) "the forwarder does not bind only the node address or targets the wrong address")
     (check "yggdrasil-ng ingestForward: the firewall admits the pod pools only, to the node address only" (
       lib.hasInfix "iptables -A nixos-fw -s 10.11.42.0/24 -d 192.0.2.11 -p tcp --dport 4318 -j nixos-fw-accept" yggCfg.networking.firewall.extraCommands
