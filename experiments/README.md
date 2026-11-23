@@ -168,3 +168,80 @@ been checked against a captured real payload.
 rather than silently assumed correct. A field-path miss degrades to
 "can't confirm this one, logged and skipped," never a false
 DIVERGENCE report, so the failure mode is annoying, not misleading.
+
+## 009 — can a lighter overlay replace NetBird as the overlay provider?
+
+**Question:** `netbird-provider` is the only overlay nixnet ships. NetBird's
+agent costs 50-75 MiB RSS idle on a server, and far more on a box without
+TUN, where it has to run its whole network stack in userspace (61 MiB idle,
+115 MiB under bulk load on a 250 MB unprivileged PaaS box). A cheap enough
+overlay could run on every host, small boxes and embedded devices included.
+Can one replace NetBird everywhere, or only on small boxes (a hybrid), and
+which?
+
+**Known so far (2026-11-23):**
+
+- *RAM:* yggstack (Yggdrasil, userspace, no TUN) measured 15 MiB idle and
+  25-33 MiB under the same load where NetBird reached 115 MiB. On a server
+  with TUN the gap is small: yggdrasil-go 35 MiB against NetBird 50 MiB.
+  wireproxy (wireguard-go + gVisor netstack) grows from 12 to about 80 MiB
+  under load; onetun was killed under load (likely unbounded buffering).
+- *Data path:* NetBird on a server is kernel WireGuard, the cheapest data
+  path available; Yggdrasil runs in userspace. But on two nodes in one
+  datacenter NetBird reached only 1.39 / 1.67 Gbit/s (1 / 4 streams) on a
+  3.81 / 4.21 Gbit/s raw link, with 154k retransmits on 4 streams against
+  4.6k raw, while plain kernel WireGuard on the same pair reached
+  3.17 / 6.34. The loss is NetBird's configuration (MTU 1280, queues), not
+  WireGuard.
+- *Latency:* Yggdrasil's p99 tail (54 ms against 1.9 ms on one pair) has
+  three likely causes: TCP-in-TCP head-of-line blocking on TCP/TLS
+  peerings, spanning-tree detours, and Go GC pauses. QUIC peering removes
+  the first; a Rust implementation removes the third.
+- *Subnet routing:* crypto-key routing (`TunnelRouting`) was removed in
+  yggdrasil-go 0.4.0 (2021-07-04); 0.5.15 has no such option, and answers
+  describing it describe 0.3.x. What remains: Yggdrasil-ng (a Rust rewrite)
+  has CKR again; "4via6" NAT64 (Jool or TAYGA) on the node in front of an
+  IPv4 network, mapping a /96 of its own routed 300::/64; ip6gre/ip6gretap
+  over the Yggdrasil addresses (upstream's own recommendation); the node's
+  routed 300::/64 via radvd for IPv6 devices. nixpkgs has modules for tayga,
+  jool, radvd, yggdrasil and `networking.greTunnels` (type `tun6`/`tap6`).
+- *Exit node:* IPv4 only, via DNS64 plus NAT64; Yggdrasil carries only
+  200::/7, so there is no IPv6 exit.
+- *NAT to NAT:* yggdrasil-go does no hole punching and routes through
+  public peers. yggdrasil-jumper (Rust, in nixpkgs) hole-punches direct
+  bridges over TCP and QUIC through the admin API, using STUN for address
+  discovery only.
+- *Access control:* Yggdrasil has none of its own (it removed its session
+  firewall in 0.4 and points to the OS firewall). The equivalent of NetBird
+  policies would be nftables rules generated from the same declared access
+  model, keyed on the key-derived Yggdrasil addresses. That is
+  `nixnet.firewall`'s territory.
+
+**Candidates:**
+
+- Yggdrasil-go 0.5.15 over TCP/TLS and QUIC;
+- Yggdrasil-ng 0.3.2: Rust, CKR back, no QUIC or multicast yet, interop
+  with yggdrasil-go unverified;
+- yggdrasil-jumper 0.4.2;
+- Nebula: certificate groups drive its firewall, lighthouses for discovery
+  and hole punching, `unsafe_routes`, an iOS app;
+- EasyTier: the nixpkgs build needs glibc 2.39; a static build is needed
+  for old-glibc boxes.
+
+Skipped: ZeroTier (licence, throughput) and Reticulum (a non-IP stack for
+kbit radio links).
+
+**Method sketch:** the same harness on every candidate and on real pairs
+(same datacenter, home NAT to datacenter over a congested line, a roaming
+laptop): iperf3 with 1 and 4 streams, ping p50/p95/p99, retransmits, CPU per
+GB (per process via its cgroup; softirq for kernel WireGuard, on non-container
+hosts only), RSS idle, under a telemetry trickle and under bulk, and idle
+egress per hour, which decides as much as RAM on metered boxes. NetBird is
+also measured at MTU 1420 on a test pair. Each proof covers subnet routing
+(Yggdrasil-ng CKR, else 4via6), hole punching (the jumper on a real NAT pair)
+and Nebula's `unsafe_routes`. All test-only: transient units, test keys,
+removed afterwards.
+
+**Status:** open, measurement running. When it closes, the finding goes to
+`../studies/`, and the chosen overlay becomes a provider next to
+`netbird-provider` (or NetBird gets its tuning).
