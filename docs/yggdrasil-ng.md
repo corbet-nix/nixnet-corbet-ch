@@ -13,7 +13,8 @@ addressed to `200::/7`, so every existing route, resolver and overlay stays as i
   the node's mesh address for the operator to read (the address derives from the key).
 - A closed mesh: `allowedPublicKeys` lists who may peer; there is no multicast discovery
   (`multicast_interfaces = []` must be a top-level key: a missing or misplaced setting
-  means the default, all interfaces); the admin socket is off.
+  means the default, all interfaces); the admin API listens on a unix socket in a root-only
+  runtime directory (mode 0600), never on TCP.
 - The inbound policy on the mesh interface: default deny, plus `access` entries (source
   mesh addresses, protocol, ports). With `nixnet.firewall` they become its `allow`
   rules; on the plain NixOS firewall they become source-filtered `ip6tables` rules.
@@ -24,10 +25,11 @@ addressed to `200::/7`, so every existing route, resolver and overlay stays as i
 
 `packages.yggdrasil-ng` (and `-static`, musl, for a host with an old glibc and no Nix) is
 upstream v0.3.2 at PR #43 (library mode: a userspace TCP/IP stack and the
-`yggdrasil-proxy` binary, no TUN and no root) plus three small patches, each an upstream
+`yggdrasil-proxy` binary, no TUN and no root) plus four small patches, each an upstream
 candidate (pkgs/yggdrasil-ng/): `TCP_NOTSENT_LOWAT` on the peer sockets, an admin API
 that reads a JSON value instead of one line (so yggdrasilctl and yggdrasil-jumper
-work), and a 100 ms first redial after a long-lived link drops.
+work), an admin API that can listen on a unix socket, and a 100 ms first redial after a
+long-lived link drops.
 
 ## What the measurements say (see experiments/009)
 

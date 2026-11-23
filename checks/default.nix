@@ -939,6 +939,73 @@ let
     ) qosVxlan.nft)
   ];
 
+  # ---- nixnet.yggdrasilNg: what the module renders (plain NixOS firewall flavour). The package is a
+  # stand-in: nothing here runs the daemon (the two-node VM test and the real binary are separate).
+  yggFake = pkgs.runCommand "yggdrasil-ng-stand-in" { } "mkdir -p $out/bin; touch $out/bin/yggdrasil";
+  yggCfg = evalModules [
+    (moduleDir + "/yggdrasil-ng.nix")
+    {
+      nixnet.yggdrasilNg = {
+        enable = true;
+        package = yggFake;
+        listen = [ "tcp://192.0.2.5:5351" ];
+        peers = [ "tcp://192.0.2.6:5351" ];
+        allowedPublicKeys = [ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ];
+        routeMtu."200:aaaa::1" = 1400;
+        access = [
+          {
+            from = [ "200:1111:2222:3333:4444:5555:6666:7777" ];
+            ports = [ 4318 ];
+          }
+        ];
+      };
+    }
+  ];
+  yggUnit = yggCfg.systemd.services.yggdrasil-ng;
+  yggPrep = builtins.readFile yggUnit.serviceConfig.ExecStartPre;
+  yggDeclaredPath = builtins.head (builtins.match ".*(/nix/store/[a-z0-9]+-yggdrasil-ng-declared.toml).*" yggPrep);
+  yggDeclared = builtins.readFile yggDeclaredPath;
+  yggRoutes = builtins.readFile yggUnit.serviceConfig.ExecStartPost;
+  yggBad = evalModules [
+    (moduleDir + "/yggdrasil-ng.nix")
+    {
+      nixnet.yggdrasilNg = {
+        enable = true;
+        package = yggFake;
+        peers = [ "tcp://192.0.2.6:5351" ];
+      };
+    }
+  ];
+  yggResults = [
+    (check "yggdrasil-ng: CPUWeight 10000, always restarted" (
+      yggUnit.serviceConfig.CPUWeight == 10000 && yggUnit.serviceConfig.Restart == "always"
+    ) (builtins.toJSON yggUnit.serviceConfig))
+    (check "yggdrasil-ng: TCP_NOTSENT_LOWAT 16384 in the environment" (
+      yggUnit.environment.YGG_NOTSENT_LOWAT == "16384"
+    ) (builtins.toJSON yggUnit.environment))
+    (check "yggdrasil-ng: closed mesh (top-level empty multicast list, admin on a unix socket only, the allowed key)" (
+      lib.hasInfix "multicast_interfaces = []" yggDeclared
+      && !(lib.hasInfix "[[multicast_interfaces]]" yggDeclared)
+      && lib.hasInfix "admin_listen = \"unix:///run/yggdrasil-ng/admin.sock\"" yggDeclared
+      && !(lib.hasInfix "tcp://" (builtins.concatStringsSep "\n" (builtins.filter (l: lib.hasPrefix "admin_listen" l) (lib.splitString "\n" yggDeclared))))
+      && lib.hasInfix "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" yggDeclared
+      && lib.hasInfix "if_mtu = 65535" yggDeclared
+    ) yggDeclared)
+    (check "yggdrasil-ng: the private key never enters the declared config" (
+      !(lib.hasInfix "private_key" yggDeclared)
+    ) "private_key found in the store config")
+    (check "yggdrasil-ng: inbound allows render as source-filtered ip6tables rules, the listener port is opened" (
+      lib.hasInfix "ip6tables -A nixos-fw -i ygg -s 200:1111:2222:3333:4444:5555:6666:7777/128 -p tcp --dport 4318 -j nixos-fw-accept" yggCfg.networking.firewall.extraCommands
+      && builtins.elem 5351 yggCfg.networking.firewall.allowedTCPPorts
+    ) yggCfg.networking.firewall.extraCommands)
+    (check "yggdrasil-ng: per-peer route MTU with the matching MSS" (
+      lib.hasInfix "route replace 200:aaaa::1/128 dev ygg mtu 1400 advmss 1340" yggRoutes
+    ) yggRoutes)
+    (check "yggdrasil-ng: peers without allowedPublicKeys are refused by an assertion" (
+      builtins.any (a: !a.assertion) yggBad.assertions
+    ) "the open-mesh configuration was accepted")
+  ];
+
   allResults =
     kernelModuleResults
     ++ results
@@ -949,7 +1016,8 @@ let
     ++ ingressResults
     ++ sourceResults
     ++ firewallResults
-    ++ qosResults;
+    ++ qosResults
+    ++ yggResults;
 
   failed = builtins.filter (r: !r.ok) allResults;
 

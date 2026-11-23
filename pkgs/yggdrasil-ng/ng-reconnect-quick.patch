@@ -1,0 +1,54 @@
+--- a/crates/yggdrasil/src/links.rs
++++ b/crates/yggdrasil/src/links.rs
+@@ -171,6 +171,11 @@
+ // back off from.
+ const BACKOFF_RESET_UPTIME: Duration = Duration::from_secs(30);
+ 
++// First redial after such a long-lived peering dropped: a reset by a proxy or a
++// short network event, not a broken peer. Retry almost at once (the normal
++// backoff only starts if that retry fails too).
++const QUICK_RETRY_DELAY: Duration = Duration::from_millis(100);
++
+ // Maximum concurrent incoming connections being processed
+ const MAX_CONCURRENT_INCOMING: usize = 350;
+ 
+@@ -915,6 +920,7 @@
+ 
+         let handle = tokio::spawn(async move {
+             let mut backoff: u32 = 0;
++            let mut quick_retry = false;
+             loop {
+                 if cancel_clone.is_cancelled() {
+                     break;
+@@ -970,6 +976,9 @@
+                         if result.is_ok() || conn_start.elapsed() >= BACKOFF_RESET_UPTIME {
+                             backoff = 0;
+                         }
++                        if conn_start.elapsed() >= BACKOFF_RESET_UPTIME {
++                            quick_retry = true;
++                        }
+ 
+                         match result {
+                             Ok(()) => {
+@@ -986,11 +995,16 @@
+                     }
+                 }
+ 
+-                if backoff < 32 {
+-                    backoff += 1;
+-                }
+-                let wait = Duration::from_secs(1u64 << backoff.min(BACKOFF_SHIFT_MAX))
+-                    .min(options.max_backoff);
++                let wait = if quick_retry {
++                    quick_retry = false;
++                    QUICK_RETRY_DELAY.min(options.max_backoff)
++                } else {
++                    if backoff < 32 {
++                        backoff += 1;
++                    }
++                    Duration::from_secs(1u64 << backoff.min(BACKOFF_SHIFT_MAX))
++                        .min(options.max_backoff)
++                };
+ 
+                 tokio::select! {
+                     _ = cancel_clone.cancelled() => break,

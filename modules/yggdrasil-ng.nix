@@ -1,0 +1,288 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# modules/yggdrasil-ng.nix
+#
+# nixnet.yggdrasilNg: turn THIS host into a node of a CLOSED Yggdrasil-ng mesh,
+# next to whatever other overlay it runs (it only carries traffic addressed to
+# 200::/7, so existing routes and DNS are untouched).
+#
+# What it declares:
+#   * the node daemon as a systemd unit with a TUN interface (`interface`,
+#     MTU `mtu`), at a high CPU weight (a standing queue behind a busy CPU is
+#     the cost the measurements found on busy hosts) and with
+#     TCP_NOTSENT_LOWAT on its peer sockets (bounds the unsent queue of the outer
+#     TCP link on slow uplinks);
+#   * the node key: generated at first start into the root-only state directory
+#     (like an SSH host key), never in the store; the public key and the node's
+#     address are written to `${stateDir}/public` for the operator to read;
+#   * a closed mesh: only `allowedPublicKeys` may peer, no multicast discovery,
+#     the admin API on a root-only unix socket (no TCP listener);
+#   * the inbound policy on the mesh interface: default deny, plus `access`
+#     entries (source addresses, protocol, ports), rendered into nixnet.firewall
+#     when that is enabled, else into the NixOS firewall's iptables chain;
+#   * optionally a lower route MTU towards given peers (`routeMtu`), for slow links.
+#
+# The daemon package comes from `packages.yggdrasil-ng` of this flake (our patched
+# branch); set `package` explicitly, or use an overlay that provides pkgs.yggdrasil-ng.
+{
+  config,
+  lib,
+  options,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.nixnet.yggdrasilNg;
+  toml = pkgs.formats.toml { };
+
+  # Everything of the node's configuration except the private key (added at start).
+  declared = toml.generate "yggdrasil-ng-declared.toml" (
+    {
+      peers = cfg.peers;
+      listen = cfg.listen;
+      allowed_public_keys = cfg.allowedPublicKeys;
+      if_name = cfg.interface;
+      if_mtu = cfg.mtu;
+      # no multicast discovery; MUST be a top-level key, or the default (all interfaces) applies
+      multicast_interfaces = [ ];
+      # root-only unix socket (mode 0600 in a 0700 runtime directory), no TCP listener
+      admin_listen = "unix://${runDir}/admin.sock";
+    }
+    // lib.optionalAttrs (cfg.groupPassword != null) { group_password = cfg.groupPassword; }
+  );
+
+  identity = "${cfg.stateDir}/identity.toml";
+  runDir = "/run/yggdrasil-ng";
+
+  # first start: generate the identity (private key) once; every start: render the
+  # runtime config = the private key + the declared options, and publish the public side.
+  prepare = pkgs.writeShellScript "yggdrasil-ng-prepare" ''
+    set -eu
+    umask 077
+    if [ ! -s ${identity} ]; then
+      ${cfg.package}/bin/yggdrasil -g ${identity}.new >/dev/null
+      mv ${identity}.new ${identity}
+    fi
+    key=$(${pkgs.gnugrep}/bin/grep -m1 '^private_key' ${identity})
+    { echo "$key"; cat ${declared}; } > ${runDir}/node.toml
+    priv=$(echo "$key" | ${pkgs.gnused}/bin/sed 's/.*"\(.*\)".*/\1/')
+    umask 022
+    {
+      echo "public_key = ''${priv:64}"
+      echo "address = $(${cfg.package}/bin/yggdrasil -c ${runDir}/node.toml -a | ${pkgs.gawk}/bin/awk '{print $NF}')"
+    } > ${cfg.stateDir}/public
+  '';
+
+  routeMtuCmds = lib.concatStringsSep "\n" (
+    lib.mapAttrsToList (
+      addr: mtu: "${pkgs.iproute2}/bin/ip -6 route replace ${addr}/128 dev ${cfg.interface} mtu ${toString mtu} advmss ${toString (mtu - 60)}"
+    ) cfg.routeMtu
+  );
+
+  # TCP listen ports of the peer listeners (tcp:// and tls:// and ws://), opened on the host firewall
+  listenPorts = lib.unique (
+    lib.concatMap (
+      uri:
+      let
+        m = builtins.match "(tcp|tls|ws|wss)://.*:([0-9]+)(/.*)?" uri;
+      in
+      lib.optional (m != null) (lib.toInt (builtins.elemAt m 1))
+    ) cfg.listen
+  );
+
+  accessType = lib.types.submodule {
+    options = {
+      from = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        description = "Source addresses (mesh addresses of the peers, 200::/7) allowed to connect.";
+      };
+      protocol = lib.mkOption {
+        type = lib.types.enum [
+          "tcp"
+          "udp"
+        ];
+        default = "tcp";
+      };
+      ports = lib.mkOption {
+        type = lib.types.listOf lib.types.port;
+      };
+      comment = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+      };
+    };
+  };
+
+  # nixnet.firewall is only declared when nixnet's firewall module is imported (core.nix does);
+  # a host on the plain NixOS firewall gets the iptables rendering instead.
+  hasNixnetFirewall = options.nixnet ? firewall;
+  useNixnetFirewall = hasNixnetFirewall && (config.nixnet.firewall.enable or false);
+in
+{
+  options.nixnet.yggdrasilNg = {
+    enable = lib.mkEnableOption "a node of the closed Yggdrasil-ng mesh";
+
+    package = lib.mkOption {
+      type = lib.types.package;
+      default = pkgs.yggdrasil-ng or (throw "nixnet.yggdrasilNg.package: set it (packages.yggdrasil-ng of the nixnet flake)");
+      description = "The Yggdrasil-ng package (our patched branch).";
+    };
+
+    interface = lib.mkOption {
+      type = lib.types.str;
+      default = "ygg";
+      description = "Name of the TUN interface of the mesh.";
+    };
+
+    mtu = lib.mkOption {
+      type = lib.types.ints.between 1280 65535;
+      default = 65535;
+      description = "TUN MTU. Large packets are fast on fast links; use `routeMtu` for slow peers.";
+    };
+
+    listen = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "tcp://203.0.113.5:5351" ];
+      description = "Peer listener URIs. The TCP port of each is opened on the host firewall.";
+    };
+
+    peers = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "tcp://203.0.113.5:5351" ];
+      description = "Peers to dial (static; there is no multicast discovery).";
+    };
+
+    allowedPublicKeys = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Public keys (hex) that may peer with this node: the closed mesh. Empty means the node accepts and dials nobody it is not configured for, so set it.";
+    };
+
+    groupPassword = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Optional shared password gating sessions (a second wall besides the keys). A plain value ends in the store: leave null unless the value is public.";
+    };
+
+    notsentLowat = lib.mkOption {
+      type = lib.types.ints.unsigned;
+      default = 16384;
+      description = "TCP_NOTSENT_LOWAT (bytes) on the peer sockets, 0 = off (YGG_NOTSENT_LOWAT).";
+    };
+
+    cpuWeight = lib.mkOption {
+      type = lib.types.ints.between 1 10000;
+      default = 10000;
+      description = "systemd CPUWeight of the unit.";
+    };
+
+    stateDir = lib.mkOption {
+      type = lib.types.path;
+      default = "/var/lib/yggdrasil-ng";
+      description = "Root-only state: the node identity (private key). `public` in it holds the public key and address.";
+    };
+
+    routeMtu = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.ints.between 1280 65535);
+      default = { };
+      example = {
+        "200:1111:2222::1" = 1400;
+      };
+      description = "Per-peer route MTU (peer address to MTU), for peers behind a slow link; the TCP MSS follows (MTU - 60).";
+    };
+
+    access = lib.mkOption {
+      type = lib.types.listOf accessType;
+      default = [ ];
+      description = "Inbound allows on the mesh interface. Everything else inbound is dropped.";
+    };
+  };
+
+  config = lib.mkIf cfg.enable (
+    lib.mkMerge [
+      {
+        assertions = [
+          {
+            assertion = cfg.allowedPublicKeys != [ ] || (cfg.peers == [ ] && cfg.listen == [ ]);
+            message = "nixnet.yggdrasilNg: peers or listeners are set but allowedPublicKeys is empty; the mesh must be closed (list the keys).";
+          }
+        ];
+
+        systemd.services.yggdrasil-ng = {
+          description = "Yggdrasil-ng mesh node";
+          wantedBy = [ "multi-user.target" ];
+          after = [ "network-online.target" ];
+          wants = [ "network-online.target" ];
+          environment = lib.mkIf (cfg.notsentLowat > 0) { YGG_NOTSENT_LOWAT = toString cfg.notsentLowat; };
+          serviceConfig = {
+            ExecStartPre = "${prepare}";
+            ExecStart = "${cfg.package}/bin/yggdrasil -c ${runDir}/node.toml -l warn";
+            ExecStartPost = lib.mkIf (cfg.routeMtu != { }) (pkgs.writeShellScript "yggdrasil-ng-routes" ''
+              for i in $(seq 20); do ${pkgs.iproute2}/bin/ip link show ${cfg.interface} >/dev/null 2>&1 && break; sleep 0.5; done
+              ${routeMtuCmds}
+            '');
+            RuntimeDirectory = "yggdrasil-ng";
+            RuntimeDirectoryMode = "0700";
+            StateDirectory = "yggdrasil-ng";
+            StateDirectoryMode = "0700";
+            Restart = "always";
+            RestartSec = 2;
+            CPUWeight = cfg.cpuWeight;
+            AmbientCapabilities = [ "CAP_NET_ADMIN" ];
+            CapabilityBoundingSet = [ "CAP_NET_ADMIN" ];
+            DeviceAllow = [ "/dev/net/tun rw" ];
+            NoNewPrivileges = true;
+            ProtectSystem = "strict";
+            ProtectHome = true;
+            PrivateTmp = true;
+            RestrictAddressFamilies = [
+              "AF_INET"
+              "AF_INET6"
+              "AF_NETLINK"
+              "AF_UNIX"
+            ];
+          };
+        };
+      }
+
+      # peer listeners on the host firewall + the inbound policy of the mesh interface
+      (lib.mkIf useNixnetFirewall (lib.optionalAttrs hasNixnetFirewall {
+        nixnet.firewall.allow =
+          (map (p: {
+            protocol = "tcp";
+            ports = [ p ];
+            comment = "yggdrasil-ng peer listener";
+          }) listenPorts)
+          ++ (map (a: {
+            inherit (a) protocol ports;
+            sourcesV6 = a.from;
+            interface = cfg.interface;
+            comment = if a.comment != "" then a.comment else "yggdrasil-ng access";
+          }) cfg.access);
+      }))
+
+      (lib.mkIf (!useNixnetFirewall) {
+        networking.firewall.allowedTCPPorts = listenPorts;
+        networking.firewall.extraCommands = lib.concatMapStringsSep "\n" (
+          a:
+          lib.concatMapStringsSep "\n" (
+            src:
+            lib.concatMapStringsSep "\n" (
+              port: "ip6tables -A nixos-fw -i ${cfg.interface} -s ${src}/128 -p ${a.protocol} --dport ${toString port} -j nixos-fw-accept"
+            ) a.ports
+          ) a.from
+        ) cfg.access;
+        networking.firewall.extraStopCommands = lib.concatMapStringsSep "\n" (
+          a:
+          lib.concatMapStringsSep "\n" (
+            src:
+            lib.concatMapStringsSep "\n" (
+              port: "ip6tables -D nixos-fw -i ${cfg.interface} -s ${src}/128 -p ${a.protocol} --dport ${toString port} -j nixos-fw-accept || true"
+            ) a.ports
+          ) a.from
+        ) cfg.access;
+      })
+    ]
+  );
+}

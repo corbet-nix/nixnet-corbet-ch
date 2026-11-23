@@ -1,0 +1,116 @@
+--- a/crates/yggdrasil/src/admin.rs
++++ b/crates/yggdrasil/src/admin.rs
+@@ -2,7 +2,7 @@
+ use std::time::Duration;
+ 
+ use serde::{Deserialize, Serialize};
+-use tokio::io::{AsyncReadExt, AsyncWriteExt};
++use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+ use tokio::net::TcpListener;
+ use tokio_util::sync::CancellationToken;
+ 
+@@ -37,7 +37,8 @@
+ 
+ impl AdminSocket {
+     /// Start the admin socket on the given address.
+-    /// Address format: "tcp://host:port"
++    /// Address format: "tcp://host:port", or "unix:///path/to/socket" (mode 0600; keep it in a
++    /// directory only the node's user can enter, e.g. a systemd RuntimeDirectory with mode 0700).
+     pub async fn new(listen_addr: &str, core: Arc<Core>) -> Result<Self, String> {
+         if listen_addr.is_empty() || listen_addr == "none" {
+             return Ok(Self {
+@@ -46,9 +47,21 @@
+             });
+         }
+ 
++        if let Some(path) = listen_addr.strip_prefix("unix://") {
++            #[cfg(unix)]
++            {
++                return Self::new_unix(path, core).await;
++            }
++            #[cfg(not(unix))]
++            {
++                let _ = path;
++                return Err("unix admin sockets are not supported on this platform".to_string());
++            }
++        }
++
+         let addr = listen_addr
+             .strip_prefix("tcp://")
+-            .ok_or_else(|| format!("admin listen must start with tcp://, got: {}", listen_addr))?;
++            .ok_or_else(|| format!("admin listen must start with tcp:// or unix://, got: {}", listen_addr))?;
+ 
+         let listener = TcpListener::bind(addr)
+             .await
+@@ -89,6 +102,48 @@
+         })
+     }
+ 
++    /// Unix-domain admin socket, readable and writable by the owner only.
++    #[cfg(unix)]
++    async fn new_unix(path: &str, core: Arc<Core>) -> Result<Self, String> {
++        use std::os::unix::fs::PermissionsExt;
++
++        // a stale socket file of a previous run would make bind fail
++        let _ = std::fs::remove_file(path);
++        let listener = tokio::net::UnixListener::bind(path)
++            .map_err(|e| format!("admin socket bind failed: {}", e))?;
++        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
++            .map_err(|e| format!("admin socket chmod failed: {}", e))?;
++        tracing::info!("Admin socket listening on unix://{}", path);
++
++        let cancel = CancellationToken::new();
++        let cancel_clone = cancel.clone();
++        let handle = tokio::spawn(async move {
++            loop {
++                tokio::select! {
++                    _ = cancel_clone.cancelled() => break,
++                    result = listener.accept() => {
++                        match result {
++                            Ok((stream, _)) => {
++                                let core = core.clone();
++                                tokio::spawn(async move {
++                                    handle_admin_conn(stream, core).await;
++                                });
++                            }
++                            Err(e) => {
++                                tracing::error!("Admin accept error: {}", e);
++                            }
++                        }
++                    }
++                }
++            }
++        });
++
++        Ok(Self {
++            cancel,
++            handle: Some(handle),
++        })
++    }
++
+     /// Stop the admin socket.
+     pub fn close(&self) {
+         self.cancel.cancel();
+@@ -143,8 +198,11 @@
+     }
+ }
+ 
+-async fn handle_admin_conn(stream: tokio::net::TcpStream, core: Arc<Core>) {
+-    let (mut reader, mut writer) = stream.into_split();
++async fn handle_admin_conn<S>(stream: S, core: Arc<Core>)
++where
++    S: AsyncRead + AsyncWrite + Unpin,
++{
++    let (mut reader, mut writer) = tokio::io::split(stream);
+     let mut pending: Vec<u8> = Vec::new();
+ 
+     loop {
+@@ -595,7 +653,7 @@
+     }
+ }
+ 
+-async fn write_response(writer: &mut tokio::net::tcp::OwnedWriteHalf, resp: &AdminResponse) -> Result<(), std::io::Error> {
++async fn write_response<W: AsyncWrite + Unpin>(writer: &mut W, resp: &AdminResponse) -> Result<(), std::io::Error> {
+     let json = serde_json::to_string(resp).unwrap_or_default();
+     writer.write_all(json.as_bytes()).await?;
+     writer.write_all(b"\n").await?;

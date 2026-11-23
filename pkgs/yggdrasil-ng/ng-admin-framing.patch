@@ -1,0 +1,96 @@
+--- a/crates/yggdrasil/src/admin.rs
++++ b/crates/yggdrasil/src/admin.rs
+@@ -2,7 +2,7 @@
+ use std::time::Duration;
+ 
+ use serde::{Deserialize, Serialize};
+-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
++use tokio::io::{AsyncReadExt, AsyncWriteExt};
+ use tokio::net::TcpListener;
+ use tokio_util::sync::CancellationToken;
+ 
+@@ -103,38 +103,55 @@
+ /// How long to wait for a complete request (matches yggdrasil-go: 10 seconds).
+ const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(10);
+ 
+-async fn handle_admin_conn(stream: tokio::net::TcpStream, core: Arc<Core>) {
+-    let (reader, mut writer) = stream.into_split();
+-    let mut reader = BufReader::new(reader);
+-
++/// Read one admin request. A request is a JSON value, either newline-terminated or bare: yggdrasil-go and
++/// yggdrasilctl (and so yggdrasil-jumper) send no newline and wait for the answer, so reading to the next
++/// newline would stall them until the timeout. `pending` keeps bytes read beyond the first request.
++async fn read_request<R: AsyncReadExt + Unpin>(
++    reader: &mut R,
++    pending: &mut Vec<u8>,
++) -> Result<Option<AdminRequest>, String> {
+     loop {
+-        let mut buf = Vec::new();
+-        let read = tokio::time::timeout(
+-            REQUEST_READ_TIMEOUT,
+-            (&mut reader).take(MAX_REQUEST_SIZE).read_until(b'\n', &mut buf),
+-        )
+-        .await;
+-        let read_err = match read {
+-            Ok(Ok(0)) => break,
+-            Ok(Ok(_)) if !buf.ends_with(b"\n") && buf.len() as u64 >= MAX_REQUEST_SIZE => {
+-                Some(format!("request exceeds {} bytes", MAX_REQUEST_SIZE))
+-            }
+-            Ok(Ok(_)) => None,
+-            Ok(Err(_)) => break,
+-            Err(_) => Some("timed out waiting for request".to_string()),
+-        };
+-
+-        let parsed = match read_err {
+-            Some(e) => Err(e),
+-            None => {
+-                let line = String::from_utf8_lossy(&buf);
+-                let line = line.trim();
+-                if line.is_empty() {
+-                    continue;
++        let text = String::from_utf8_lossy(pending).into_owned();
++        let trimmed = text.trim_start();
++        if !trimmed.is_empty() {
++            let mut stream = serde_json::Deserializer::from_str(trimmed).into_iter::<AdminRequest>();
++            match stream.next() {
++                Some(Ok(req)) => {
++                    let used = stream.byte_offset();
++                    *pending = trimmed.as_bytes()[used..].to_vec();
++                    return Ok(Some(req));
++                }
++                // incomplete value: read more
++                Some(Err(e)) if e.is_eof() => {}
++                Some(Err(e)) => {
++                    pending.clear();
++                    return Err(format!("failed to parse request: {}", e));
+                 }
+-                serde_json::from_str::<AdminRequest>(line)
+-                    .map_err(|e| format!("failed to parse request: {}", e))
++                None => {}
+             }
++        }
++        if pending.len() as u64 >= MAX_REQUEST_SIZE {
++            pending.clear();
++            return Err(format!("request exceeds {} bytes", MAX_REQUEST_SIZE));
++        }
++        let mut chunk = [0u8; 4096];
++        match tokio::time::timeout(REQUEST_READ_TIMEOUT, reader.read(&mut chunk)).await {
++            Ok(Ok(0)) | Ok(Err(_)) => return Ok(None),
++            Ok(Ok(n)) => pending.extend_from_slice(&chunk[..n]),
++            Err(_) => return Err("timed out waiting for request".to_string()),
++        }
++    }
++}
++
++async fn handle_admin_conn(stream: tokio::net::TcpStream, core: Arc<Core>) {
++    let (mut reader, mut writer) = stream.into_split();
++    let mut pending: Vec<u8> = Vec::new();
++
++    loop {
++        let parsed = match read_request(&mut reader, &mut pending).await {
++            Ok(Some(r)) => Ok(r),
++            Ok(None) => break,
++            Err(e) => Err(e),
+         };
+ 
+         let req = match parsed {
