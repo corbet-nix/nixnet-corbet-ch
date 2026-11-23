@@ -186,13 +186,17 @@ which?
   with TUN the gap is small: yggdrasil-go 35 MiB against NetBird 50 MiB.
   wireproxy (wireguard-go + gVisor netstack) grows from 12 to about 80 MiB
   under load; onetun was killed under load (likely unbounded buffering).
-- *Data path:* NetBird on a server is kernel WireGuard, the cheapest data
-  path available; Yggdrasil runs in userspace. But on two nodes in one
-  datacenter NetBird reached only 1.39 / 1.67 Gbit/s (1 / 4 streams) on a
-  3.81 / 4.21 Gbit/s raw link, with 154k retransmits on 4 streams against
-  4.6k raw, while plain kernel WireGuard on the same pair reached
-  3.17 / 6.34. The loss is NetBird's configuration (MTU 1280, queues), not
-  WireGuard.
+- *Data path (measured 2026-11-23, two nodes in one datacenter, one run each):* the raw link
+  carries 3.92 / 4.24 Gbit/s (1 / 4 streams). NetBird reaches 1.19 / 1.43, and plain kernel
+  WireGuard the same (1.02 / 1.34 at MTU 1420, 1.36 / 1.30 at MTU 1280), so the ceiling is
+  WireGuard's cost on these nodes, not NetBird's configuration. yggdrasil-go over TCP: 1.20 / 1.56;
+  over QUIC 0.40 / 0.57 (no latency gain on a clean link). **Yggdrasil-ng (Rust): 1.58 / 2.00 at
+  2.3 s of process CPU per GB (yggdrasil-go: 4) and 2-5 MiB idle, 10-17 MiB under load (NetBird:
+  about 50), with its IPv4 crypto-key routing working at 1.85 / 2.03**, but the worst p99
+  (13.9 ms; 34 ms over CKR; NetBird 6.45). Nebula with defaults (one routine, MTU 1300): 0.52 / 0.34,
+  needs tuning before it can be judged. Idle traffic with one peer: 0.01-0.05 MB/h for every
+  userspace overlay. Yggdrasil-ng's link to a yggdrasil-go node came up but carried no data within
+  11 s, so it doesn't interoperate (the Go-based mobile apps couldn't join).
 - *Latency:* Yggdrasil's p99 tail (54 ms against 1.9 ms on one pair) has
   three likely causes: TCP-in-TCP head-of-line blocking on TCP/TLS
   peerings, spanning-tree detours, and Go GC pauses. QUIC peering removes
@@ -220,8 +224,8 @@ which?
 **Candidates:**
 
 - Yggdrasil-go 0.5.15 over TCP/TLS and QUIC;
-- Yggdrasil-ng 0.3.2: Rust, CKR back, no QUIC or multicast yet, interop
-  with yggdrasil-go unverified;
+- Yggdrasil-ng 0.3.2: Rust, CKR back (works), no QUIC or multicast yet, no
+  interop with yggdrasil-go;
 - yggdrasil-jumper 0.4.2;
 - Nebula: certificate groups drive its firewall, lighthouses for discovery
   and hole punching, `unsafe_routes`, an iOS app;
@@ -242,6 +246,8 @@ also measured at MTU 1420 on a test pair. Each proof covers subnet routing
 and Nebula's `unsafe_routes`. All test-only: transient units, test keys,
 removed afterwards.
 
-**Status:** open, measurement running. When it closes, the finding goes to
+**Status:** open. Measured on one same-datacenter pair; still open: Yggdrasil-ng's
+latency tail, NAT hole punching for it, mobile clients, a lossy home line, Nebula
+tuned, idle traffic with many peers. When it closes, the finding goes to
 `../studies/`, and the chosen overlay becomes a provider next to
 `netbird-provider` (or NetBird gets its tuning).
