@@ -116,6 +116,9 @@ let
   # nixnet.firewall is only declared when nixnet's firewall module is imported (core.nix does);
   # a host on the plain NixOS firewall gets the iptables rendering instead.
   hasNixnetFirewall = options.nixnet ? firewall;
+  # system-manager declares neither the NixOS firewall nor systemd.sockets: the blocks that need them are left out there
+  hasNixosFirewall = lib.hasAttrByPath [ "networking" "firewall" "allowedTCPPorts" ] options;
+  hasSockets = lib.hasAttrByPath [ "systemd" "sockets" ] options;
   useNixnetFirewall = hasNixnetFirewall && (config.nixnet.firewall.enable or false);
 in
 {
@@ -315,7 +318,7 @@ in
           }) cfg.access);
       }))
 
-      (lib.mkIf (!useNixnetFirewall) {
+      (lib.optionalAttrs hasNixosFirewall (lib.mkIf (!useNixnetFirewall) {
         networking.firewall.allowedTCPPorts = listenPorts;
         networking.firewall.extraCommands = lib.concatMapStringsSep "\n" (
           a:
@@ -335,10 +338,17 @@ in
             ) a.ports
           ) a.from
         ) cfg.access;
-      })
+      }))
 
       # the ingest forwarder: socket-activated, bound to the node address only
-      (lib.mkIf ingest.enable {
+      (lib.mkIf (ingest.enable && !hasSockets) {
+        assertions = [{
+          assertion = false;
+          message = "nixnet.yggdrasilNg.ingestForward needs systemd.sockets, which this module system does not declare (system-manager hosts do not run the forwarder).";
+        }];
+      })
+
+      (lib.optionalAttrs hasSockets (lib.mkIf ingest.enable {
         assertions = [
           {
             assertion = ingest.address != "" && ingest.target != "" && ingest.allowFrom != [ ];
@@ -372,7 +382,7 @@ in
             RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" ];
           };
         };
-      })
+      }))
 
       (lib.mkIf (ingest.enable && useNixnetFirewall) (lib.optionalAttrs hasNixnetFirewall {
         nixnet.firewall.allow = [
@@ -385,14 +395,14 @@ in
         ];
       }))
 
-      (lib.mkIf (ingest.enable && !useNixnetFirewall) {
+      (lib.optionalAttrs hasNixosFirewall (lib.mkIf (ingest.enable && !useNixnetFirewall) {
         networking.firewall.extraCommands = lib.concatMapStringsSep "\n" (
           src: "iptables -A nixos-fw -s ${src} -d ${ingest.address} -p tcp --dport ${toString ingest.port} -j nixos-fw-accept -m comment --comment yggdrasil-ingest"
         ) ingest.allowFrom;
         networking.firewall.extraStopCommands = lib.concatMapStringsSep "\n" (
           src: "iptables -D nixos-fw -s ${src} -d ${ingest.address} -p tcp --dport ${toString ingest.port} -j nixos-fw-accept -m comment --comment yggdrasil-ingest || true"
         ) ingest.allowFrom;
-      })
+      }))
     ]
   );
 }
