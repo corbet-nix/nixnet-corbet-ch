@@ -258,6 +258,13 @@ which?
   unlimited) holds seconds of data at uplink speed, so the inner flows never see a drop. The
   `TCP_NOTSENT_LOWAT` patch targets exactly that; on the fast link it drained in milliseconds and
   showed no effect. Under test on the slow links.
+- *Failover between two paths to one node (2026-11-23, production mesh, first evidence for the exit criterion on
+  failover):* srv reaches the observability relay directly through the provider's HTTPS front (a WebSocket peer link, path B) and,
+  in the tree, over a Frankfurt hub (path A). With the front blocked on srv for a few seconds (TCP reset on port 443, a
+  tagged test rule, removed afterwards), the link was reported down at once, the relay was unreachable for 10.6 s, then
+  reachable over A (20 pings: 105 ms average, 47 ms minimum, 299 ms maximum; B before: 129 ms average). After the rule was removed the
+  front link carried traffic again 16.2 s later. Only ping reachability was measured: no TCP flow was running, so the effect on a
+  long-lived flow is not measured. (The home line was loaded and jittery during the run.)
 
 **Candidates:**
 
