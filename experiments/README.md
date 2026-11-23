@@ -235,6 +235,18 @@ which?
 - *TUN-less Yggdrasil-ng:* upstream PR #43 (opened 2026-11-03, "library mode": smoltcp userspace
   stack, SOCKS5, forwarding, no TUN, no root) is open and unmerged.
 
+- *Round 3, the latency tail:* it is CPU scheduling under load, not queueing. Yggdrasil-ng stock
+  at `Nice=-5` cut the p99 under load from 104 to 45 ms (NetBird 31) and the p95 from 54 to 28,
+  with 2.27 / 2.62 Gbit/s. `TCP_NOTSENT_LOWAT` on the link sockets (a test patch) barely helped
+  (16 KiB: p99 93 ms). ng's built-in QUIC link (one bidirectional stream) was worse (p99 299 ms,
+  0.94 Gbit/s on four streams). The idle tail is noise between runs, about at parity with NetBird
+  (6.7 against 5.1 ms p99). On a busy host the daemon needs a CPU priority, because kernel
+  WireGuard runs in softirq.
+- *Idle traffic, 4-node full mesh (3 links each):* Yggdrasil-ng about 50 kB/h per link, yggdrasil-go
+  about 18, a quiet WireGuard peer about 12 (data plane only). NetBird's whole agent measured
+  7.4 MB/h with a fleet of peers on a metered box (management, signal, relay, STUN); Yggdrasil has
+  no management plane. RAM at 3 links: ng 1.4-1.8 MiB, go 6.9-8.2 MiB.
+
 **Candidates:**
 
 - Yggdrasil-go 0.5.15 over TCP/TLS and QUIC;
@@ -260,9 +272,8 @@ also measured at MTU 1420 on a test pair. Each proof covers subnet routing
 and Nebula's `unsafe_routes`. All test-only: transient units, test keys,
 removed afterwards.
 
-**Status:** open. Measured on one same-datacenter pair. Yggdrasil-ng leads; still open: its
-latency tail (an upstream transport or queueing change), hole punching through a real
-NAT, the TUN-less mode (PR #43), a lossy home line, idle traffic with many peers, and a
+**Status:** open. Measured on one same-datacenter pair. Yggdrasil-ng leads; its latency tail is
+explained (CPU priority). Still open: hole punching through a real NAT, the TUN-less mode (PR #43), a lossy home line, idle traffic with many peers, and a
 long soak run. When it closes, the finding goes to
 `../studies/`, and the chosen overlay becomes a provider next to
 `netbird-provider` (or NetBird gets its tuning).
