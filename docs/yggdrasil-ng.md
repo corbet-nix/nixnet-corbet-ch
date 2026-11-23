@@ -1,0 +1,39 @@
+# Yggdrasil-ng: a closed mesh next to another overlay
+
+`nixnet.yggdrasilNg` (modules/yggdrasil-ng.nix) makes a host a node of a **closed**
+Yggdrasil-ng mesh. It is dual stack by construction: the mesh carries only traffic
+addressed to `200::/7`, so every existing route, resolver and overlay stays as it is.
+
+## What the module declares
+
+- The node daemon as a unit with its own TUN interface (`interface`, default `ygg`;
+  `mtu`, default 65535), `CPUWeight=10000` and `YGG_NOTSENT_LOWAT=16384`.
+- The node key: generated once at first start into the root-only `stateDir` (like an
+  SSH host key), never in the Nix store. `${stateDir}/public` holds the public key and
+  the node's mesh address for the operator to read (the address derives from the key).
+- A closed mesh: `allowedPublicKeys` lists who may peer; there is no multicast discovery
+  (`multicast_interfaces = []` must be a top-level key: a missing or misplaced setting
+  means the default, all interfaces); the admin socket is off.
+- The inbound policy on the mesh interface: default deny, plus `access` entries (source
+  mesh addresses, protocol, ports). With `nixnet.firewall` they become its `allow`
+  rules; on the plain NixOS firewall they become source-filtered `ip6tables` rules.
+  The TCP port of each `listen` URI is opened on the host firewall.
+- `routeMtu`: a lower MTU (and MSS) towards given peers, for peers behind a slow link.
+
+## The package
+
+`packages.yggdrasil-ng` (and `-static`, musl, for a host with an old glibc and no Nix) is
+upstream v0.3.2 at PR #43 (library mode: a userspace TCP/IP stack and the
+`yggdrasil-proxy` binary, no TUN and no root) plus three small patches, each an upstream
+candidate (pkgs/yggdrasil-ng/): `TCP_NOTSENT_LOWAT` on the peer sockets, an admin API
+that reads a JSON value instead of one line (so yggdrasilctl and yggdrasil-jumper
+work), and a 100 ms first redial after a long-lived link drops.
+
+## What the measurements say (see experiments/009)
+
+- Throughput on fast links is the highest of the overlays measured; CPU per GB is low;
+  memory is a few MiB idle and about 10-17 MiB under load.
+- Its weak spot is a slow or saturated uplink: the outer TCP link queues, so latency under
+  load is several times that of a UDP tunnel. `TCP_NOTSENT_LOWAT` cuts that by about 40 %.
+- A reverse proxy in front (WebSocket peering through an HTTPS front) can reset long-lived
+  connections every few minutes; the fast redial makes each reset a short gap.
