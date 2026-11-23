@@ -117,7 +117,7 @@ let
   # a host on the plain NixOS firewall gets the iptables rendering instead.
   hasNixnetFirewall = options.nixnet ? firewall;
   # system-manager declares neither the NixOS firewall nor systemd.sockets: the blocks that need them are left out there
-  hasNixosFirewall = lib.hasAttrByPath [ "networking" "firewall" "allowedTCPPorts" ] options;
+  hasNixosFirewall = lib.hasAttrByPath [ "networking" "firewall" "extraCommands" ] options;
   hasSockets = lib.hasAttrByPath [ "systemd" "sockets" ] options;
   useNixnetFirewall = hasNixnetFirewall && (config.nixnet.firewall.enable or false);
 in
