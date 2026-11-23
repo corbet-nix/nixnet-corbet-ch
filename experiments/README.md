@@ -247,6 +247,18 @@ which?
   7.4 MB/h with a fleet of peers on a metered box (management, signal, relay, STUN); Yggdrasil has
   no management plane. RAM at 3 links: ng 1.4-1.8 MiB, go 6.9-8.2 MiB.
 
+- *Round 4, which priority knob:* the cgroup weight, not nice (nice acts only inside the task's own
+  cgroup). At `CPUWeight=10000` Yggdrasil-ng beat NetBird at idle (p99 4-7 against 8 ms), matched it
+  under load at the median and p95 (10-12 / 17.5-27.5 ms against 7-8 / 19-22), and carried about
+  2.5x the throughput (2.85-3.23 / 3.16-3.64 Gbit/s) at under half the host CPU per GB, over four
+  interleaved runs. Its p99 under load stays inconsistent (26-146 ms).
+- *Slow links, the counterweight:* over a 10-40 Mbit/s home uplink, Yggdrasil-ng's median under load
+  was 700-1050 ms in every variant, against 116 ms for NetBird and the raw path; over Wi-Fi 42
+  against 7.6 ms. Likely cause: the outer TCP peer link's kernel send buffer (4 MiB, unsent bytes
+  unlimited) holds seconds of data at uplink speed, so the inner flows never see a drop. The
+  `TCP_NOTSENT_LOWAT` patch targets exactly that; on the fast link it drained in milliseconds and
+  showed no effect. Under test on the slow links.
+
 **Candidates:**
 
 - Yggdrasil-go 0.5.15 over TCP/TLS and QUIC;
