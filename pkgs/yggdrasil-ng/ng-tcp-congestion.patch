@@ -1,0 +1,31 @@
+--- a/crates/yggdrasil/src/links.rs
++++ b/crates/yggdrasil/src/links.rs
+@@ -774,6 +774,8 @@
+ 
+                                 stream.set_nodelay(true).ok();
+     apply_notsent_lowat(&stream);
++    apply_tcp_congestion(&stream);
++    apply_tcp_congestion(&stream);
+                                 tracing::debug!("Accepted connection from {}", remote);
+                                 let core = core.clone();
+                                 let opts = options.clone();
+@@ -1593,3 +1595,19 @@
+ }
+ #[cfg(not(target_os = "linux"))]
+ fn apply_notsent_lowat(_stream: &tokio::net::TcpStream) {}
++
++/// Test hook (not upstream): the congestion control of the link socket, by name from YGG_TCP_CONGESTION (for example
++/// "bbr" or "cubic"; the kernel must offer it); unset = the host's default. The failure of the call is logged, not fatal.
++#[cfg(target_os = "linux")]
++fn apply_tcp_congestion(stream: &tokio::net::TcpStream) {
++    use std::os::fd::AsRawFd;
++    if let Ok(name) = std::env::var("YGG_TCP_CONGESTION") {
++        let rc = unsafe {
++            libc::setsockopt(stream.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_CONGESTION,
++                name.as_ptr() as *const libc::c_void, name.len() as libc::socklen_t)
++        };
++        tracing::info!("TCP_CONGESTION={} rc={}", name, rc);
++    }
++}
++#[cfg(not(target_os = "linux"))]
++fn apply_tcp_congestion(_stream: &tokio::net::TcpStream) {}

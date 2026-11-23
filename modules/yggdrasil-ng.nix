@@ -171,6 +171,13 @@ in
       description = "TCP_NOTSENT_LOWAT (bytes) on the peer sockets, 0 = off (YGG_NOTSENT_LOWAT).";
     };
 
+    tcpCongestion = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "bbr";
+      description = "Congestion control of the peer sockets (YGG_TCP_CONGESTION; null = the host's default).";
+    };
+
     cpuWeight = lib.mkOption {
       type = lib.types.ints.between 1 10000;
       default = 10000;
@@ -214,7 +221,9 @@ in
           wantedBy = [ "multi-user.target" ];
           after = [ "network-online.target" ];
           wants = [ "network-online.target" ];
-          environment = lib.mkIf (cfg.notsentLowat > 0) { YGG_NOTSENT_LOWAT = toString cfg.notsentLowat; };
+          environment =
+            lib.optionalAttrs (cfg.notsentLowat > 0) { YGG_NOTSENT_LOWAT = toString cfg.notsentLowat; }
+            // lib.optionalAttrs (cfg.tcpCongestion != null) { YGG_TCP_CONGESTION = cfg.tcpCongestion; };
           serviceConfig = {
             ExecStartPre = "${prepare}";
             ExecStart = "${cfg.package}/bin/yggdrasil -c ${runDir}/node.toml -l warn";

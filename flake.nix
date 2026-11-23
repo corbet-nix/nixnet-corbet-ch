@@ -67,6 +67,10 @@
       # families over WireGuard; it never performs address translation.
       nixosModules.wireguard = ./modules/wireguard.nix;
 
+      # A node of a closed Yggdrasil-ng mesh (own interface, key generated at first start,
+      # inbound default deny with declared allows). Dual stack next to any other overlay.
+      nixosModules.yggdrasil-ng = ./modules/yggdrasil-ng.nix;
+
       # The radios a host has, the networks it may join, and which of them stays
       # powered. Renders NetworkManager profiles whose key is assembled at
       # activation from a runtime path -- never from the store.
@@ -95,6 +99,10 @@
       packages = forAllSystems (system: {
         nixnet = (pkgsFor system).callPackage ./package.nix { };
         default = self.packages.${system}.nixnet;
+        # The Yggdrasil-ng mesh router and library-mode proxy (our patched branch);
+        # the static variant (musl) runs on a host with an old glibc and no Nix.
+        yggdrasil-ng = (pkgsFor system).callPackage ./pkgs/yggdrasil-ng/package.nix { };
+        yggdrasil-ng-static = (pkgsFor system).pkgsStatic.callPackage ./pkgs/yggdrasil-ng/package.nix { };
       });
 
       # Pure functions, not NixOS modules -- called from a consumer's own

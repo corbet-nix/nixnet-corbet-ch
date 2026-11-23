@@ -25,10 +25,11 @@ addressed to `200::/7`, so every existing route, resolver and overlay stays as i
 
 `packages.yggdrasil-ng` (and `-static`, musl, for a host with an old glibc and no Nix) is
 upstream v0.3.2 at PR #43 (library mode: a userspace TCP/IP stack and the
-`yggdrasil-proxy` binary, no TUN and no root) plus four small patches, each an upstream
+`yggdrasil-proxy` binary, no TUN and no root) plus five small patches, each an upstream
 candidate (pkgs/yggdrasil-ng/): `TCP_NOTSENT_LOWAT` on the peer sockets, an admin API
 that reads a JSON value instead of one line (so yggdrasilctl and yggdrasil-jumper
-work), an admin API that can listen on a unix socket, and a 100 ms first redial after a
+work), an admin API that can listen on a unix socket, and the congestion control of the peer sockets by name (`tcpCongestion`, for
+example bbr on a host whose default is cubic), and a 100 ms first redial after a
 long-lived link drops.
 
 ## What the measurements say (see experiments/009)

@@ -12,6 +12,8 @@
 #                            outer TCP link buffers, which on a 10-40 Mbit/s uplink
 #                            is seconds of queue (measured: median latency under
 #                            load -40 %, and on a fast Wi-Fi LAN 23 ms to 5 ms).
+#   ng-tcp-congestion.patch  the congestion control of the peer sockets by name (YGG_TCP_CONGESTION,
+#                            for example bbr), logged; unset = the host's default.
 #   ng-admin-framing.patch   the admin API reads a JSON value from the stream, not
 #                            one line: yggdrasilctl and yggdrasil-jumper send no
 #                            newline and wait for the answer.
@@ -36,6 +38,7 @@ rustPlatform.buildRustPackage {
   cargoHash = "sha256-pNB6orAoT23IxV2GVlSzK6xT4LZPPQFPcbaKM4jSJ3o=";
   patches = [
     ./ng-notsent.patch
+    ./ng-tcp-congestion.patch
     ./ng-admin-framing.patch
     ./ng-admin-unix.patch
     ./ng-reconnect-quick.patch
