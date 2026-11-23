@@ -32,6 +32,7 @@
 }:
 let
   cfg = config.nixnet.yggdrasilNg;
+  ingest = cfg.ingestForward;
   toml = pkgs.formats.toml { };
 
   # Everything of the node's configuration except the private key (added at start).
@@ -199,6 +200,33 @@ in
       description = "Per-peer route MTU (peer address to MTU), for peers behind a slow link; the TCP MSS follows (MTU - 60).";
     };
 
+    ingestForward = {
+      enable = lib.mkEnableOption "a host-side forwarder: a systemd-socket-proxyd that listens on the node address only and forwards plain TCP into the mesh (one forwarder per host, so pods need neither a mesh identity nor the host network)";
+      address = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        example = "192.168.42.11";
+        description = "The only address the forwarder binds (the k3s node IP). It never listens on a wildcard or on the mesh interface.";
+      };
+      port = lib.mkOption {
+        type = lib.types.port;
+        default = 4318;
+        description = "TCP port, the same on the listening side and at the target.";
+      };
+      target = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        example = "200:f5c9:c24f:27d5:49a:950:2270:1415";
+        description = "Mesh address (IPv6, without brackets) the connections are forwarded to.";
+      };
+      allowFrom = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [ "10.11.42.0/24" ];
+        description = "IPv4 source ranges (the pod pools) the host firewall admits to the forwarder; everything else is dropped.";
+      };
+    };
+
     rendered = lib.mkOption {
       internal = true;
       readOnly = true;
@@ -218,6 +246,11 @@ in
         nixnet.yggdrasilNg.rendered = {
           declared = declaredAttrs;
           inherit routeMtuCmds;
+          ingestForward = lib.optionalAttrs ingest.enable {
+            inherit (ingest) address port target allowFrom;
+            listen = "${ingest.address}:${toString ingest.port}";
+            forwardTo = "[${ingest.target}]:${toString ingest.port}";
+          };
         };
 
         assertions = [
@@ -302,6 +335,63 @@ in
             ) a.ports
           ) a.from
         ) cfg.access;
+      })
+
+      # the ingest forwarder: socket-activated, bound to the node address only
+      (lib.mkIf ingest.enable {
+        assertions = [
+          {
+            assertion = ingest.address != "" && ingest.target != "" && ingest.allowFrom != [ ];
+            message = "nixnet.yggdrasilNg.ingestForward: address, target and allowFrom must all be set.";
+          }
+          {
+            assertion = !(lib.elem ingest.address [ "0.0.0.0" "::" "" ]);
+            message = "nixnet.yggdrasilNg.ingestForward.address must be one concrete address, never a wildcard.";
+          }
+        ];
+        systemd.sockets.yggdrasil-ingest = {
+          description = "Ingest forwarder into the mesh (${ingest.address}:${toString ingest.port})";
+          wantedBy = [ "sockets.target" ];
+          listenStreams = [ "${ingest.address}:${toString ingest.port}" ];
+          socketConfig = {
+            FreeBind = true; # the node address may come up after the socket
+            Accept = false;
+          };
+        };
+        systemd.services.yggdrasil-ingest = {
+          description = "Ingest forwarder into the mesh";
+          after = [ "yggdrasil-ng.service" ];
+          serviceConfig = {
+            ExecStart = "${pkgs.systemd}/lib/systemd/systemd-socket-proxyd [${ingest.target}]:${toString ingest.port}";
+            DynamicUser = true;
+            PrivateTmp = true;
+            PrivateDevices = true;
+            ProtectSystem = "strict";
+            ProtectHome = true;
+            NoNewPrivileges = true;
+            RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" ];
+          };
+        };
+      })
+
+      (lib.mkIf (ingest.enable && useNixnetFirewall) (lib.optionalAttrs hasNixnetFirewall {
+        nixnet.firewall.allow = [
+          {
+            protocol = "tcp";
+            ports = [ ingest.port ];
+            sourcesV4 = ingest.allowFrom;
+            comment = "ingest forwarder: pod pools only";
+          }
+        ];
+      }))
+
+      (lib.mkIf (ingest.enable && !useNixnetFirewall) {
+        networking.firewall.extraCommands = lib.concatMapStringsSep "\n" (
+          src: "iptables -A nixos-fw -s ${src} -d ${ingest.address} -p tcp --dport ${toString ingest.port} -j nixos-fw-accept -m comment --comment yggdrasil-ingest"
+        ) ingest.allowFrom;
+        networking.firewall.extraStopCommands = lib.concatMapStringsSep "\n" (
+          src: "iptables -D nixos-fw -s ${src} -d ${ingest.address} -p tcp --dport ${toString ingest.port} -j nixos-fw-accept -m comment --comment yggdrasil-ingest || true"
+        ) ingest.allowFrom;
       })
     ]
   );

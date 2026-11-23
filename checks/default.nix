@@ -952,6 +952,12 @@ let
         peers = [ "tcp://192.0.2.6:5351" ];
         allowedPublicKeys = [ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ];
         routeMtu."200:aaaa::1" = 1400;
+        ingestForward = {
+          enable = true;
+          address = "192.0.2.11";
+          target = "200:bbbb::1";
+          allowFrom = [ "10.11.42.0/24" ];
+        };
         access = [
           {
             from = [ "200:1111:2222:3333:4444:5555:6666:7777" ];
@@ -975,7 +981,34 @@ let
       };
     }
   ];
+  yggBadIngest = evalModules [
+    (moduleDir + "/yggdrasil-ng.nix")
+    {
+      nixnet.yggdrasilNg = {
+        enable = true;
+        package = yggFake;
+        allowedPublicKeys = [ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ];
+        ingestForward = {
+          enable = true;
+          address = "0.0.0.0";
+          target = "200:bbbb::1";
+          allowFrom = [ "10.11.42.0/24" ];
+        };
+      };
+    }
+  ];
   yggResults = [
+    (check "yggdrasil-ng ingestForward: the socket binds the node address only, the target is the mesh address in brackets" (
+      yggCfg.systemd.sockets.yggdrasil-ingest.listenStreams == [ "192.0.2.11:4318" ]
+      && yggR.ingestForward.forwardTo == "[200:bbbb::1]:4318"
+      && lib.hasSuffix "systemd-socket-proxyd [200:bbbb::1]:4318" yggCfg.systemd.services.yggdrasil-ingest.serviceConfig.ExecStart
+    ) "the forwarder does not bind only the node address or targets the wrong address")
+    (check "yggdrasil-ng ingestForward: the firewall admits the pod pools only, to the node address only" (
+      lib.hasInfix "iptables -A nixos-fw -s 10.11.42.0/24 -d 192.0.2.11 -p tcp --dport 4318 -j nixos-fw-accept" yggCfg.networking.firewall.extraCommands
+    ) yggCfg.networking.firewall.extraCommands)
+    (check "yggdrasil-ng ingestForward: a wildcard bind address is refused by an assertion" (
+      builtins.any (a: !a.assertion) yggBadIngest.assertions
+    ) "a wildcard bind address was accepted")
     (check "yggdrasil-ng: CPUWeight 10000, always restarted" (
       yggUnit.serviceConfig.CPUWeight == 10000 && yggUnit.serviceConfig.Restart == "always"
     ) (builtins.toJSON yggUnit.serviceConfig))
