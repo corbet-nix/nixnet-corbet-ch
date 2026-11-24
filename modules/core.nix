@@ -20,9 +20,6 @@
   lib,
   config,
   pkgs,
-  # the daemon build (cnwk's package.nix), set by the flake's nixosModules.core; null where a module is imported by path (an evaluation that
-  # never realises the package does not need it)
-  nixnetPackageFile ? null,
   options,
   ...
 }:
@@ -585,6 +582,10 @@ let
   # shared with flake.nix's own `packages` output, so there's exactly one
   # rustPlatform.buildRustPackage call in the whole repo.
   # ---------------------------------------------------------------------
+  # The daemon build file (cnwk's package.nix) comes from `_module.args.nixnetPackageFile`, which the flake's exported core modules set. It is read
+  # from `config` with a fallback, NOT declared as a function argument: a module that imports this file by path (wireguard.nix, wireless.nix, a consumer
+  # that wraps it itself) must still evaluate, and an argument without a value is an error even when it has a default.
+  nixnetPackageFile = config._module.args.nixnetPackageFile or null;
   nixnetPackage =
     if nixnetPackageFile == null then
       throw "nixnet: modules/core.nix was imported by path, so `nixnet.package` has no default: set it, or import inputs.nixnet.nixosModules.core (which supplies cnwk's package.nix)"

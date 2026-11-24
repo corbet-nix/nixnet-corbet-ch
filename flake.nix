@@ -98,7 +98,10 @@
       # categorically can't reach (no boot.kernel.sysctl, no kernel
       # command-line parameters).
       # ---------------------------------------------------------------
-      systemManagerModules.core = ./modules/core.nix;
+      systemManagerModules.core = {
+        imports = [ ./modules/core.nix ];
+        _module.args.nixnetPackageFile = cnwk + "/package.nix";
+      };
       systemManagerModules.default = self.systemManagerModules.core;
       systemManagerModules.cloudflared-provider = ./modules/cloudflared-provider.nix;
       systemManagerModules.backend = ./modules/backend.nix;
