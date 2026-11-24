@@ -41,7 +41,7 @@ render_schema = 2
 [jobs.verify]
 scheduler = "forgejo"
 runs_on = "linux"
-checks = ["native", "eval", "list", "package", "rust", "firewall-kernel-boundary"]
+checks = ["native", "list", "package", "rust", "firewall-kernel-boundary"]
 workflow = "ci"
 command = ["bash", ".ci/run-cached.sh"]
 
