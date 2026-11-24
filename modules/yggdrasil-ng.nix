@@ -59,9 +59,23 @@ let
   prepare = pkgs.writeShellScript "yggdrasil-ng-prepare" ''
     set -eu
     umask 077
+    # The spanning-tree root is the node with the LOWEST public key: hubs are generated below `keyBelow`, every other node at or
+    # above `keyAtLeast` (both bound the first 16 bits of the public key), so the root is always a hub. Applied when the key is generated.
+    keyprefix() { v=$(grep -m1 '^private_key' "$1" | ${pkgs.gnused}/bin/sed 's/.*"\(.*\)".*/\1/' | ${pkgs.coreutils}/bin/cut -c65-68); echo $((16#$v)); }
     if [ ! -s ${identity} ]; then
-      ${cfg.package}/bin/yggdrasil -g ${identity}.new >/dev/null
+      tries=0
+      while :; do
+        ${cfg.package}/bin/yggdrasil -g ${identity}.new >/dev/null 2>&1
+        v=$(keyprefix ${identity}.new)
+        if [ "$v" -ge ${toString cfg.keyAtLeast} ] && [ "$v" -lt ${toString cfg.keyBelow} ]; then break; fi
+        tries=$((tries + 1))
+        [ "$tries" -lt 2000000 ] || { echo "no key in the range [${toString cfg.keyAtLeast}, ${toString cfg.keyBelow}) after $tries tries" >&2; exit 1; }
+      done
       mv ${identity}.new ${identity}
+    fi
+    v=$(keyprefix ${identity})
+    if [ "$v" -lt ${toString cfg.keyAtLeast} ] || [ "$v" -ge ${toString cfg.keyBelow} ]; then
+      echo "warning: the node key (prefix $v) is outside the configured range [${toString cfg.keyAtLeast}, ${toString cfg.keyBelow}); the tree root may not be a hub" >&2
     fi
     key=$(${pkgs.gnugrep}/bin/grep -m1 '^private_key' ${identity})
     { echo "$key"; cat ${declared}; } > ${runDir}/node.toml
@@ -188,6 +202,17 @@ in
       description = "systemd CPUWeight of the unit.";
     };
 
+    keyAtLeast = lib.mkOption {
+      type = lib.types.ints.between 0 65535;
+      default = 0;
+      description = "Lower bound of the first 16 bits of the public key, applied when the key is generated (the node repeats until the key is in range). Non-hubs set 256 (0x0100): the tree root is the node with the lowest key and must be a hub.";
+    };
+    keyBelow = lib.mkOption {
+      type = lib.types.ints.between 1 65536;
+      default = 65536;
+      description = "Upper bound (exclusive) of the first 16 bits of the public key, applied when the key is generated. Hubs set 16 (0x0010), so a hub is always the lowest key and so the tree root.";
+    };
+
     stateDir = lib.mkOption {
       type = lib.types.path;
       default = "/var/lib/yggdrasil-ng";
@@ -249,6 +274,7 @@ in
         nixnet.yggdrasilNg.rendered = {
           declared = declaredAttrs;
           inherit routeMtuCmds;
+          keyRange = { atLeast = cfg.keyAtLeast; below = cfg.keyBelow; };
           ingestForward = lib.optionalAttrs ingest.enable {
             inherit (ingest) address port target allowFrom;
             listen = "${ingest.address}:${toString ingest.port}";

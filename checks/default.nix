@@ -952,6 +952,7 @@ let
         peers = [ "tcp://192.0.2.6:5351" ];
         allowedPublicKeys = [ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ];
         routeMtu."200:aaaa::1" = 1400;
+        keyAtLeast = 256;
         ingestForward = {
           enable = true;
           address = "192.0.2.11";
@@ -981,6 +982,17 @@ let
       };
     }
   ];
+  yggHubR = (evalModules [
+    (moduleDir + "/yggdrasil-ng.nix")
+    {
+      nixnet.yggdrasilNg = {
+        enable = true;
+        package = yggFake;
+        allowedPublicKeys = [ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ];
+        keyBelow = 16;
+      };
+    }
+  ]).nixnet.yggdrasilNg.rendered;
   yggBadIngest = evalModules [
     (moduleDir + "/yggdrasil-ng.nix")
     {
@@ -998,6 +1010,10 @@ let
     }
   ];
   yggResults = [
+    (check "yggdrasil-ng: the key prefix range is rendered (a non-hub at least 0x0100, a hub below 0x0010)" (
+      yggR.keyRange == { atLeast = 256; below = 65536; }
+      && yggHubR.keyRange == { atLeast = 0; below = 16; }
+    ) "the key range is not rendered as set")
     (check "yggdrasil-ng ingestForward: the socket binds the node address only, the target is the mesh address, unbracketed (socket-proxyd splits at the last colon)" (
       yggCfg.systemd.sockets.yggdrasil-ingest.listenStreams == [ "192.0.2.11:4318" ]
       && yggR.ingestForward.forwardTo == "200:bbbb::1:4318"
