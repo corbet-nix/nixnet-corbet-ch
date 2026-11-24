@@ -34,6 +34,7 @@
   pkgs,
   nixpkgs,
   moduleDir,
+  nixnetPackageFile,
 }:
 
 let
@@ -57,6 +58,7 @@ let
       modules = mods ++ [
         {
           boot.loader.grub.enable = false;
+          _module.args.nixnetPackageFile = nixnetPackageFile;
           fileSystems."/" = {
             device = "none";
             fsType = "tmpfs";
@@ -125,6 +127,7 @@ let
     ];
     # Test VMs boot from a store the driver shares; no bootloader involved.
     boot.loader.grub.enable = false;
+    _module.args.nixnetPackageFile = nixnetPackageFile;
     # The test instrumentation switches this off to save build time, and three
     # of these tests need it: ACTIVATION on a running machine is the exact
     # moment PUB-1's second writer runs and FW-3's bad ruleset is loaded, and
@@ -143,6 +146,7 @@ let
   # ---------------------------------------------------------------------
   evalBaseline = {
     boot.loader.grub.enable = false;
+    _module.args.nixnetPackageFile = nixnetPackageFile;
     fileSystems."/" = {
       device = "none";
       fsType = "tmpfs";

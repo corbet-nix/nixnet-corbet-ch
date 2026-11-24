@@ -26,6 +26,7 @@
   pkgs,
   nixpkgs,
   nixnetModule,
+  nixnetPackageFile,
   meshGatewayModule,
   overlayModule,
   moduleDir,
@@ -36,6 +37,7 @@ let
 
   # The minimal-but-complete NixOS baseline every evaluation below needs.
   baseline = {
+    _module.args.nixnetPackageFile = nixnetPackageFile;
     boot.loader.grub.enable = false;
     fileSystems."/" = {
       device = "none";
@@ -1096,7 +1098,7 @@ let
         touch $out
       '';
 
-  vm = import ./vm { inherit pkgs nixpkgs moduleDir; };
+  vm = import ./vm { inherit pkgs nixpkgs moduleDir nixnetPackageFile; };
 in
 {
   eval-checks = evalChecks;

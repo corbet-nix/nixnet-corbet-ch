@@ -2,7 +2,7 @@
   "schema": 1,
   "generator": "ccid render v1",
   "tool_revision": "",
-  "manifest_sha256": "b324e4a2439242d561f97dc8bea6430658f5799d13c7eccde4b19b477ae1e2a8",
+  "manifest_sha256": "c6129517f211df8f6397b9f3fe16607c0f57c53a0a45203f2c2b77dd7fe60644",
   "jobs": {
     "heavy": {
       "job": "heavy",
@@ -28,7 +28,6 @@
         "native",
         "list",
         "package",
-        "rust",
         "firewall-kernel-boundary"
       ],
       "workflow": "ci",

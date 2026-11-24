@@ -22,11 +22,12 @@
   pkgs,
   nixpkgs,
   moduleDir,
+  nixnetPackageFile,
 }:
 
 let
   lib = pkgs.lib;
-  harness = import ./lib.nix { inherit pkgs nixpkgs moduleDir; };
+  harness = import ./lib.nix { inherit pkgs nixpkgs moduleDir nixnetPackageFile; };
 
   specs = map (f: import f { inherit pkgs; }) [
     ./dhcp-addressing.nix

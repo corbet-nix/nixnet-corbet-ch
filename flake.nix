@@ -4,10 +4,19 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # The code of nixnet (nixnetd, nixnetctl) lives in its own repository; this one declares how it is configured and run.
+    cnwk = {
+      url = "git+https://forge.corbet.ch/corbet-libre/cnwk.git";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
-    { self, nixpkgs }:
+    {
+      self,
+      nixpkgs,
+      cnwk,
+    }:
     let
       lib = nixpkgs.lib;
       supportedSystems = [
@@ -24,7 +33,11 @@
       # the peer+uplink engine with zero providers — providers are opt-in
       # additional imports.
       # ---------------------------------------------------------------
-      nixosModules.core = ./modules/core.nix;
+      nixosModules.core = {
+        imports = [ ./modules/core.nix ];
+        # the daemon's build, from the cnwk input: called with the host's own pkgs (modules/core.nix `nixnet.package` default)
+        _module.args.nixnetPackageFile = cnwk + "/package.nix";
+      };
       nixosModules.default = self.nixosModules.core;
       nixosModules.netbird-provider = ./modules/netbird-provider.nix;
 
@@ -97,7 +110,7 @@
       systemManagerModules.wireless = ./modules/wireless.nix;
 
       packages = forAllSystems (system: {
-        nixnet = (pkgsFor system).callPackage ./package.nix { };
+        nixnet = (pkgsFor system).callPackage (cnwk + "/package.nix") { };
         default = self.packages.${system}.nixnet;
         # The Yggdrasil-ng mesh router and library-mode proxy (our patched branch);
         # the static variant (musl) runs on a host with an old glibc and no Nix.
@@ -130,6 +143,7 @@
           pkgs = pkgsFor system;
           nixpkgs = nixpkgs.outPath;
           nixnetModule = ./modules/core.nix;
+          nixnetPackageFile = cnwk + "/package.nix";
           meshGatewayModule = ./modules/mesh-gateway.nix;
           overlayModule = ./modules/overlay.nix;
           # The directory, not one path per module: the VM tests declare

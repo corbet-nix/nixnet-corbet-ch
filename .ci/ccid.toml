@@ -24,10 +24,6 @@ kind = "commands"
 cache_tools = [["nix", "--version"], ["moon", "--version"], ["proto", "--version"]]
 commands = [["nix", "build", "--no-link", "--no-update-lock-file", ".#nixnet"]]
 
-[checks.rust]
-kind = "cargo"
-actions = ["fmt", "test", "clippy"]
-all_targets = true
 
 [checks.firewall-kernel-boundary]
 kind = "commands"
@@ -41,7 +37,7 @@ render_schema = 2
 [jobs.verify]
 scheduler = "forgejo"
 runs_on = "linux"
-checks = ["native", "list", "package", "rust", "firewall-kernel-boundary"]
+checks = ["native", "list", "package", "firewall-kernel-boundary"]
 workflow = "ci"
 command = ["bash", ".ci/run-cached.sh"]
 

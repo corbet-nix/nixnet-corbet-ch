@@ -1025,22 +1025,16 @@ privileged process.
 
 ## Building from source
 
-The daemon (`nixnetd`, `nixnetctl`) is a real, working Rust
-implementation — a single crate with two `[[bin]]` targets over a shared
-library (`src/lib.rs`): the winner-selection/hysteresis engine
-(`src/engine`), all four probe methods (`src/probe`), both publish
-backends (`src/publish`), and the `sd_notify` watchdog integration
-(`src/sdnotify`) are complete, not stubs.
+The daemon (`nixnetd`, `nixnetctl`) is a real, working Rust implementation, and its code lives in its own repository,
+[cnwk](https://forge.corbet.ch/corbet-libre/cnwk) (a single crate with two `[[bin]]` targets over a shared library; the crate and binary names
+are unchanged). This repository declares how it is configured and run and takes cnwk as the flake input `cnwk`.
 
 ```
-cargo build --release   # or: nix build .#nixnet
-cargo test               # or: nix build .#nixnet (runs the same suite in-derivation)
+nix build .#nixnet      # the daemon, built from the cnwk input (runs its whole test suite in the derivation)
 ```
 
-`Cargo.lock` is committed, so both build paths work fully offline — `nix
-build` uses `rustPlatform.buildRustPackage`'s `cargoLock.lockFile`
-against the committed lockfile rather than a separate vendor hash to keep
-in sync.
+To work on the daemon itself, clone cnwk and use `cargo build --release` / `cargo test` there. The build uses `rustPlatform.buildRustPackage`'s
+`cargoLock.lockFile` against cnwk's committed `Cargo.lock`, so it works fully offline.
 
 ## Status
 

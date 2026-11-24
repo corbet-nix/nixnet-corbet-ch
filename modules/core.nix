@@ -20,6 +20,9 @@
   lib,
   config,
   pkgs,
+  # the daemon build (cnwk's package.nix), set by the flake's nixosModules.core; null where a module is imported by path (an evaluation that
+  # never realises the package does not need it)
+  nixnetPackageFile ? null,
   options,
   ...
 }:
@@ -578,11 +581,15 @@ let
   configJsonFile = pkgs.writeText "nixnet-config.json" (builtins.toJSON renderedConfig);
 
   # ---------------------------------------------------------------------
-  # nixnet package: nixnetd + nixnetctl. Defined once in ../package.nix,
+  # nixnet package: nixnetd + nixnetctl. Defined once in cnwk's package.nix (the cnwk flake input),
   # shared with flake.nix's own `packages` output, so there's exactly one
   # rustPlatform.buildRustPackage call in the whole repo.
   # ---------------------------------------------------------------------
-  nixnetPackage = pkgs.callPackage ../package.nix { };
+  nixnetPackage =
+    if nixnetPackageFile == null then
+      throw "nixnet: modules/core.nix was imported by path, so `nixnet.package` has no default: set it, or import inputs.nixnet.nixosModules.core (which supplies cnwk's package.nix)"
+    else
+      pkgs.callPackage nixnetPackageFile { };
 
   # ---------------------------------------------------------------------
   # Initial hosts seeding: synchronous, so cfg.daemon.hostsFile is NEVER
