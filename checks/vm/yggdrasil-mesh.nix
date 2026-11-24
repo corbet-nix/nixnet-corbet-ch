@@ -59,6 +59,7 @@ in
     nodes = {
       hub = { ... }: {
         imports = [ modules.yggdrasil-ng baseline (identityUnit id.hub) ];
+        environment.systemPackages = [ pkgs.netcat-openbsd ];
         virtualisation.vlans = [ 1 ];
         networking.interfaces.eth1.ipv4.addresses = [ { address = "192.168.1.1"; prefixLength = 24; } ];
         networking.firewall.allowedTCPPorts = [ 5351 ];
@@ -73,6 +74,7 @@ in
       };
       client = { ... }: {
         imports = [ modules.yggdrasil-ng baseline (identityUnit id.client) ];
+        environment.systemPackages = [ pkgs.netcat-openbsd ];
         virtualisation.vlans = [ 1 ];
         networking.interfaces.eth1.ipv4.addresses = [ { address = "192.168.1.2"; prefixLength = 24; } ];
         nixnet.yggdrasilNg = {
@@ -85,6 +87,7 @@ in
       };
       stranger = { ... }: {
         imports = [ modules.yggdrasil-ng baseline (identityUnit id.stranger) ];
+        environment.systemPackages = [ pkgs.netcat-openbsd ];
         virtualisation.vlans = [ 1 ];
         networking.interfaces.eth1.ipv4.addresses = [ { address = "192.168.1.3"; prefixLength = 24; } ];
         nixnet.yggdrasilNg = {
@@ -108,8 +111,16 @@ in
       client.succeed("grep -q '^public_key = ${id.client.public}$' /var/lib/yggdrasil-ng/public")
       hub_addr = hub.succeed("sed -n 's/^address = //p' /var/lib/yggdrasil-ng/public").strip()
 
-      # YGG-1: the allowed, pinned client reaches the hub over the mesh
-      client.wait_until_succeeds(f"ping -6 -c1 -W2 {hub_addr}", timeout=120)
+      peers_cmd = "echo '{\"request\":\"getPeers\"}' | nc -U -N /run/yggdrasil-ng/admin.sock"
+
+      # YGG-1: the allowed, pinned client has a session on the hub, and reaches the hub's mesh address
+      try:
+          hub.wait_until_succeeds(peers_cmd + " | grep -q ${id.client.public}", timeout=120)
+          client.wait_until_succeeds(f"ping -6 -c1 -W2 {hub_addr}", timeout=120)
+      except Exception:
+          for m in (hub, client):
+              print(m.execute("ip -6 addr show; ip -6 route; " + peers_cmd + "; journalctl -u yggdrasil-ng --no-pager | tail -20")[1])
+          raise
 
       # YGG-2: the stranger (a key the hub does not list) never gets a session, so it cannot reach the hub
       for _ in range(6):
