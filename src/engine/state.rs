@@ -921,8 +921,8 @@ mod tests {
         std::fs::write(
             &path,
             r#"{"bootId":"test-boot-0001","peers":{"host-b":{"winnerId":"test-dynamic","degraded":false,
-               "lastPublishedAddress":"100.64.42.10",
-               "transports":[{"id":"test-dynamic","state":"up","consecutiveSuccess":7,"address":"100.64.42.10"}]}},"uplinks":{}}"#,
+               "lastPublishedAddress":"100.64.99.10",
+               "transports":[{"id":"test-dynamic","state":"up","consecutiveSuccess":7,"address":"100.64.99.10"}]}},"uplinks":{}}"#,
         )
         .unwrap();
 
@@ -937,10 +937,10 @@ mod tests {
 
         let group = &state.peers["host-b"];
         let restored = &group.transports[transport];
-        assert_eq!(restored.current_address, "100.64.42.10");
+        assert_eq!(restored.current_address, "100.64.99.10");
         assert_eq!(restored.state, super::TransportState::Up);
         assert_eq!(group.winner, Some(0));
-        assert_eq!(group.last_published_addr, "100.64.42.10");
+        assert_eq!(group.last_published_addr, "100.64.99.10");
         assert!(!group.degraded);
     }
 

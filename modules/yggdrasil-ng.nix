@@ -242,7 +242,7 @@ in
       address = lib.mkOption {
         type = lib.types.str;
         default = "";
-        example = "192.168.42.11";
+        example = "192.0.2.11";
         description = "The only address the forwarder binds (the k3s node IP). It never listens on a wildcard or on the mesh interface.";
       };
       port = lib.mkOption {
