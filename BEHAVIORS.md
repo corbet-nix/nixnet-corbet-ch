@@ -722,3 +722,20 @@ Open, not deferred. Each blocks a default, not a behaviour.
    aggregator scrapes it over a local socket, reads it off a shared filesystem, or is handed it by the deploy
    layer is unresolved — and it decides whether "absent" is observable to the reader at all, which that entry
    currently assumes.
+
+## Closed Yggdrasil-ng mesh
+### YGG-1 — a node reaches only the peers it declares, over a pinned key
+**GIVEN** a hub that lists one public key and a client that dials it with the hub's key pinned in the peer URI, **THEN** the client
+reaches the hub's mesh address, and the key each node publishes is the key it is declared to run.
+
+Why: the mesh is closed on both sides (allowed keys, pinned keys); a node that runs a different key than the registry declares is a
+fault the deploy gate must be able to see.
+
+Not: this is not discovery, not a second overlay control plane, and not a route into any other network.
+
+### YGG-2 — a key that is not listed never gets a session
+**GIVEN** a hub that does not list a dialling node's key, **THEN** that node has no session on the hub and cannot reach its mesh address.
+
+Why: inbound default-deny is the whole point of a closed mesh; a stranger on the same link must stay out.
+
+Not: this is not a firewall rule on the mesh interface; the refusal is in the peering itself.

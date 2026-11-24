@@ -49,6 +49,7 @@ let
     ./wireless-outranks-modem.nix
     ./wireless-power-policy.nix
     ./wireless-secret-handling.nix
+    ./yggdrasil-mesh.nix
   ];
 
   built = map (s: s // { drv = harness.mkTest s; }) specs;
