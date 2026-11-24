@@ -265,6 +265,13 @@ which?
   reachable over A (20 pings: 105 ms average, 47 ms minimum, 299 ms maximum; B before: 129 ms average). After the rule was removed the
   front link carried traffic again 16.2 s later. Only ping reachability was measured: no TCP flow was running, so the effect on a
   long-lived flow is not measured. (The home line was loaded and jittery during the run.)
+- *Redial backoff and start order (2026-11-24, production mesh):* the default maximum wait between two dials of a peer that
+  is down is 4096 s (68 min); the waits double from 2 s. Eight rootless box accounts that started before the hubs allowed their keys sat in
+  that backoff until their units were restarted by hand. Decision: `?maxbackoff=30s` on every peer URI of the mesh (generated from one registry
+  value, with a test that every URI carries it; the cost is one dial every 30 s while a peer is down), and the rollout order (key in the
+  registry, hubs allow it, then the box is rolled out for good) asserted by the playbook from the registry. The quick retry of 100 ms
+  applies only to a link that dropped while its peer stayed up. A reset of the relay's three hub links after 805-980 s was the hubs' own
+  staggered deploy restarts (down 2-12 s), not a fault.
 
 **Candidates:**
 
