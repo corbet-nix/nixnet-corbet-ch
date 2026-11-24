@@ -46,7 +46,7 @@ libc = "0.2"
 
 # SIGINT/SIGTERM handling for the daemon's shutdown context, replacing Go's
 # signal.NotifyContext. Standard, widely-used, small.
-signal-hook = "0.3"
+signal-hook = "0.4"
 
 # Atomic "write .tmp, fsync, [chmod,] rename()" publishing (hosts.go,
 # state.go, status.go all hand-roll the identical os.CreateTemp/Sync/
