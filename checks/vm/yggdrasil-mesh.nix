@@ -38,7 +38,9 @@ let
     };
   };
 
-  hubUri = "tcp://192.168.1.1:5351?key=${id.hub.public}&maxbackoff=5s";
+  # the test driver numbers the nodes alphabetically: client 192.168.1.1, hub 192.168.1.2, stranger 192.168.1.3 (on vlan 1)
+  hubIp = "192.168.1.2";
+  hubUri = "tcp://${hubIp}:5351?key=${id.hub.public}&maxbackoff=5s";
 in
 {
   name = "yggdrasil-mesh";
@@ -61,12 +63,11 @@ in
         imports = [ modules.yggdrasil-ng baseline (identityUnit id.hub) ];
         environment.systemPackages = [ pkgs.netcat-openbsd ];
         virtualisation.vlans = [ 1 ];
-        networking.interfaces.eth1.ipv4.addresses = [ { address = "192.168.1.1"; prefixLength = 24; } ];
         networking.firewall.allowedTCPPorts = [ 5351 ];
         nixnet.yggdrasilNg = {
           enable = true;
           package = ng;
-          listen = [ "tcp://192.168.1.1:5351" ];
+          listen = [ "tcp://${hubIp}:5351" ];
           allowedPublicKeys = [ id.client.public ];
           expectedPublicKey = id.hub.public;
           keyBelow = 65536;
@@ -76,7 +77,6 @@ in
         imports = [ modules.yggdrasil-ng baseline (identityUnit id.client) ];
         environment.systemPackages = [ pkgs.netcat-openbsd ];
         virtualisation.vlans = [ 1 ];
-        networking.interfaces.eth1.ipv4.addresses = [ { address = "192.168.1.2"; prefixLength = 24; } ];
         nixnet.yggdrasilNg = {
           enable = true;
           package = ng;
@@ -89,7 +89,6 @@ in
         imports = [ modules.yggdrasil-ng baseline (identityUnit id.stranger) ];
         environment.systemPackages = [ pkgs.netcat-openbsd ];
         virtualisation.vlans = [ 1 ];
-        networking.interfaces.eth1.ipv4.addresses = [ { address = "192.168.1.3"; prefixLength = 24; } ];
         nixnet.yggdrasilNg = {
           enable = true;
           package = ng;
@@ -119,7 +118,7 @@ in
           client.wait_until_succeeds(f"ping -6 -c1 -W2 {hub_addr}", timeout=120)
       except Exception:
           for m in (hub, client):
-              print(m.execute("ip -6 addr show; ip -6 route; " + peers_cmd + "; journalctl -u yggdrasil-ng --no-pager | tail -20")[1])
+              print(m.execute("ip -4 addr show eth1; ip -6 addr show; ip -6 route; " + peers_cmd + "; journalctl -u yggdrasil-ng --no-pager | tail -20")[1])
           raise
 
       # YGG-2: the stranger (a key the hub does not list) never gets a session, so it cannot reach the hub
