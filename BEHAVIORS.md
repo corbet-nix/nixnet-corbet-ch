@@ -731,7 +731,7 @@ reaches the hub's mesh address, and the key each node publishes is the key it is
 Why: the mesh is closed on both sides (allowed keys, pinned keys); a node that runs a different key than the registry declares is a
 fault the deploy gate must be able to see.
 
-Not: this is not discovery, not a second overlay control plane, and not a route into any other network.
+Not: this is not discovery and not a second overlay control plane; networks behind a node are routed only through YGG-3.
 
 ### YGG-2 — a key that is not listed never gets a session
 **GIVEN** a hub that does not list a dialling node's key, **THEN** that node has no session on the hub and cannot reach its mesh address.
@@ -739,3 +739,10 @@ Not: this is not discovery, not a second overlay control plane, and not a route 
 Why: inbound default-deny is the whole point of a closed mesh; a stranger on the same link must stay out.
 
 Not: this is not a firewall rule on the mesh interface; the refusal is in the peering itself.
+
+### YGG-3 — an IPv4 network behind a node is reached through the mesh, one way
+**GIVEN** a client that lists a gateway's key with a LAN prefix and the `inetv4` keyword as its remote subnets, and a gateway that forwards and masquerades, **THEN** the client reaches a host on the LAN and an address in the `inetv4` ranges, the peering link itself stays outside the tunnel, and the LAN host (which knows no mesh) cannot reach the client.
+
+Why: this is what the previous overlay did for us (home LAN via the server, exit node, service networks); the mesh must do it declaratively before it can replace it.
+
+Not: this is not a promise for any other network than the declared prefixes, and not a firewall; forwarding and masquerade are the gateway's own declarations.

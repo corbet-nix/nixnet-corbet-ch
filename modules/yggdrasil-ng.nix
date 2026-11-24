@@ -48,7 +48,17 @@ let
       # root-only unix socket (mode 0600 in a 0700 runtime directory), no TCP listener
       admin_listen = "unix://${runDir}/admin.sock";
     }
-    // lib.optionalAttrs (cfg.groupPassword != null) { group_password = cfg.groupPassword; };
+    // lib.optionalAttrs (cfg.groupPassword != null) { group_password = cfg.groupPassword; }
+    // lib.optionalAttrs cfg.ckr.enable {
+      # crypto-key routing: IPv4/IPv6 networks behind a peer (key -> subnets); the TUN also carries these addresses
+      tunnel_routing = {
+        enable = true;
+        yggdrasil_routing = true;
+        install_system_routes = cfg.ckr.installSystemRoutes;
+        ip_addresses = cfg.ckr.addresses;
+        remote_subnets = cfg.ckr.remoteSubnets;
+      };
+    };
   declared = toml.generate "yggdrasil-ng-declared.toml" declaredAttrs;
 
   identity = "${cfg.stateDir}/identity.toml";
@@ -226,6 +236,29 @@ in
       type = lib.types.path;
       default = "/var/lib/yggdrasil-ng";
       description = "Root-only state: the node identity (private key). `public` in it holds the public key and address.";
+    };
+
+    ckr = {
+      enable = lib.mkEnableOption "crypto-key routing (IPv4/IPv6 networks through the mesh, node by node)";
+      addresses = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [ "10.99.0.2/24" ];
+        description = "Extra addresses (CIDR) of the TUN: the source address of this node's CKR traffic.";
+      };
+      remoteSubnets = lib.mkOption {
+        type = lib.types.attrsOf (lib.types.listOf lib.types.str);
+        default = { };
+        example = {
+          "<peer public key hex>" = [ "192.168.42.0/24" ];
+        };
+        description = "Networks reachable through a peer (its public key in hex). A peer's own TUN address must be listed for it too.";
+      };
+      installSystemRoutes = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Let the node install the routes of the remote subnets in the system routing table.";
+      };
     };
 
     routeMtu = lib.mkOption {

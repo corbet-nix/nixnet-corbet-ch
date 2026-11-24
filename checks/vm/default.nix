@@ -51,6 +51,7 @@ let
     ./wireless-power-policy.nix
     ./wireless-secret-handling.nix
     ./yggdrasil-mesh.nix
+    ./yggdrasil-ckr.nix
   ];
 
   built = map (s: s // { drv = harness.mkTest s; }) specs;
