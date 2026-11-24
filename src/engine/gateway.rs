@@ -127,11 +127,11 @@ mod tests {
     #[test]
     fn fold_keeps_the_mac_through_an_empty_neighbour_lookup_of_the_same_gateway() {
         let home = (
-            Some("192.168.42.127".to_string()),
+            Some("192.0.2.127".to_string()),
             Some("1c:ed:6f:82:14:65".to_string()),
         );
         let empty = Lookup::Gateway {
-            ip: "192.168.42.127".into(),
+            ip: "192.0.2.127".into(),
             mac: None,
         };
         assert_eq!(fold(home.clone(), empty), home);
@@ -141,7 +141,7 @@ mod tests {
     #[test]
     fn fold_forgets_on_no_gateway_and_on_a_different_gateway() {
         let home = (
-            Some("192.168.42.127".to_string()),
+            Some("192.0.2.127".to_string()),
             Some("1c:ed:6f:82:14:65".to_string()),
         );
         assert_eq!(fold(home.clone(), Lookup::NoGateway), (None, None));
@@ -154,13 +154,13 @@ mod tests {
             (Some("10.0.0.1".to_string()), None)
         );
         let same_ip_new_router = Lookup::Gateway {
-            ip: "192.168.42.127".into(),
+            ip: "192.0.2.127".into(),
             mac: Some("aa:bb:cc:dd:ee:ff".into()),
         };
         assert_eq!(
             fold(home, same_ip_new_router),
             (
-                Some("192.168.42.127".to_string()),
+                Some("192.0.2.127".to_string()),
                 Some("aa:bb:cc:dd:ee:ff".to_string())
             )
         );

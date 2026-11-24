@@ -16,3 +16,5 @@ a write-up. Every still-open question lives in
 for the judgment calls already made while writing the code — those are
 decisions with their reasoning recorded, not experiments run against a
 real deployment.
+
+The former `livehack-inventory.md` was an internal document and moved out of this public repository (2026-11-24).
