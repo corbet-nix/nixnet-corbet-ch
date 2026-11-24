@@ -953,6 +953,7 @@ let
         allowedPublicKeys = [ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ];
         routeMtu."200:aaaa::1" = 1400;
         keyAtLeast = 256;
+        expectedPublicKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         ingestForward = {
           enable = true;
           address = "192.0.2.11";
@@ -1010,6 +1011,10 @@ let
     }
   ];
   yggResults = [
+    (check "yggdrasil-ng: the declared key is part of the unit (a change of it restarts the unit) and rendered" (
+      yggUnit.environment.YGG_EXPECTED_PUBLIC_KEY == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      && yggR.expectedPublicKey == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    ) "the declared key is not in the unit environment")
     (check "yggdrasil-ng: the key prefix range is rendered (a non-hub at least 0x0100, a hub below 0x0010)" (
       yggR.keyRange == { atLeast = 256; below = 65536; }
       && yggHubR.keyRange == { atLeast = 0; below = 16; }

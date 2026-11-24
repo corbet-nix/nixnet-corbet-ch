@@ -78,6 +78,10 @@ let
       echo "warning: the node key (prefix $v) is outside the configured range [${toString cfg.keyAtLeast}, ${toString cfg.keyBelow}); the tree root may not be a hub" >&2
     fi
     key=$(${pkgs.gnugrep}/bin/grep -m1 '^private_key' ${identity})
+    if [ -n "''${YGG_EXPECTED_PUBLIC_KEY:-}" ]; then
+      have=$(echo "$key" | ${pkgs.gnused}/bin/sed 's/.*"\(.*\)".*/\1/' | ${pkgs.coreutils}/bin/cut -c65-128)
+      [ "$have" = "$YGG_EXPECTED_PUBLIC_KEY" ] || echo "warning: the node key in ${identity} ($have) differs from the declared key ($YGG_EXPECTED_PUBLIC_KEY)" >&2
+    fi
     { echo "$key"; cat ${declared}; } > ${runDir}/node.toml
     priv=$(echo "$key" | ${pkgs.gnused}/bin/sed 's/.*"\(.*\)".*/\1/')
     umask 022
@@ -202,6 +206,11 @@ in
       description = "systemd CPUWeight of the unit.";
     };
 
+    expectedPublicKey = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "The public key (hex) this node is declared to run (from the registry). It is part of the unit, so a change restarts the unit at the next switch, and the start-up script warns when the key in the identity file differs. Null = not declared.";
+    };
     keyAtLeast = lib.mkOption {
       type = lib.types.ints.between 0 65535;
       default = 0;
@@ -275,6 +284,7 @@ in
           declared = declaredAttrs;
           inherit routeMtuCmds;
           keyRange = { atLeast = cfg.keyAtLeast; below = cfg.keyBelow; };
+          expectedPublicKey = cfg.expectedPublicKey;
           ingestForward = lib.optionalAttrs ingest.enable {
             inherit (ingest) address port target allowFrom;
             listen = "${ingest.address}:${toString ingest.port}";
@@ -296,7 +306,10 @@ in
           wants = [ "network-online.target" ];
           environment =
             lib.optionalAttrs (cfg.notsentLowat > 0) { YGG_NOTSENT_LOWAT = toString cfg.notsentLowat; }
-            // lib.optionalAttrs (cfg.tcpCongestion != null) { YGG_TCP_CONGESTION = cfg.tcpCongestion; };
+            // lib.optionalAttrs (cfg.tcpCongestion != null) { YGG_TCP_CONGESTION = cfg.tcpCongestion; }
+            # the key this node is declared to run: part of the unit, so a change of the declared key restarts the unit when the
+            # configuration is switched (the key itself is in the identity file, which no generated option contains)
+            // lib.optionalAttrs (cfg.expectedPublicKey != null) { YGG_EXPECTED_PUBLIC_KEY = cfg.expectedPublicKey; };
           serviceConfig = {
             ExecStartPre = "${prepare}";
             ExecStart = "${cfg.package}/bin/yggdrasil -c ${runDir}/node.toml -l warn";
