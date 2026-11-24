@@ -28,7 +28,7 @@ commands = [["nix", "build", "--no-link", "--no-update-lock-file", ".#nixnet"]]
 [checks.firewall-kernel-boundary]
 kind = "commands"
 cache_tools = [["nix", "--version"], ["moon", "--version"], ["proto", "--version"]]
-commands = [["nix", "build", "--no-link", "--no-update-lock-file", ".#checks.x86_64-linux.eval-checks", ".#checks.x86_64-linux.vm-firewall-apply-failure", ".#checks.x86_64-linux.vm-firewall-foreign-table", ".#checks.x86_64-linux.vm-yggdrasil-mesh"]]
+commands = [["nix", "build", "--no-link", "--no-update-lock-file", ".#checks.x86_64-linux.eval-checks", ".#checks.x86_64-linux.vm-firewall-apply-failure", ".#checks.x86_64-linux.vm-firewall-foreign-table", ".#checks.x86_64-linux.vm-yggdrasil-mesh", ".#checks.x86_64-linux.vm-yggdrasil-ckr"]]
 
 # Pre-existing nix checks above preserved verbatim; Crow job wiring appended below.
 
