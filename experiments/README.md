@@ -272,6 +272,13 @@ which?
   registry, hubs allow it, then the box is rolled out for good) asserted by the playbook from the registry. The quick retry of 100 ms
   applies only to a link that dropped while its peer stayed up. A reset of the relay's three hub links after 805-980 s was the hubs' own
   staggered deploy restarts (down 2-12 s), not a fault.
+- *The tree root must be a hub (2026-11-24):* the root of Yggdrasil's spanning tree is the node with the lowest public key. When eight
+  box accounts joined, one of them (key 0462…) became the root. Decision: the three hubs get mined keys (first 16 bits below 0x0010, a few thousand
+  generations, seconds), every other node's key is generated at or above 0x0100 (module options `keyAtLeast`/`keyBelow`, applied when the key is
+  generated, a warning at start for an existing key outside the range; the box role does the same; a registry test enforces both). Rolled in two
+  phases (two hubs, then the third) so that no pin was left without a reachable hub. Traps: ng bans an address for 900 s after three failed
+  "key not allowed" attempts (hub-hub links were down ~15 min after the swap), and a node's own key is not part of its generated config, so a
+  key swap needs the identity installed and the unit restarted by hand.
 
 **Candidates:**
 
