@@ -9,6 +9,11 @@
       url = "git+https://forge.corbet.ch/corbet-libre/cnwk.git";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # the gateway failover agent. LOCAL PATH on this branch: replace it by the forge URL once the repository exists
+    cygg = {
+      url = "git+file:///tmp/claude-1000/-home-richc/2d9ec6db-a637-4eb5-a9fb-21b6e5989ec8/scratchpad/cygg";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -16,6 +21,7 @@
       self,
       nixpkgs,
       cnwk,
+      cygg,
     }:
     let
       lib = nixpkgs.lib;
@@ -147,6 +153,7 @@
           nixpkgs = nixpkgs.outPath;
           nixnetModule = ./modules/core.nix;
           nixnetPackageFile = cnwk + "/package.nix";
+          cyggPackage = cygg.packages.${system}.default;
           meshGatewayModule = ./modules/mesh-gateway.nix;
           overlayModule = ./modules/overlay.nix;
           # The directory, not one path per module: the VM tests declare

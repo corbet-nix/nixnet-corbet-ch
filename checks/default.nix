@@ -27,6 +27,7 @@
   nixpkgs,
   nixnetModule,
   nixnetPackageFile,
+  cyggPackage ? null,
   meshGatewayModule,
   overlayModule,
   moduleDir,
@@ -1098,7 +1099,7 @@ let
         touch $out
       '';
 
-  vm = import ./vm { inherit pkgs nixpkgs moduleDir nixnetPackageFile; };
+  vm = import ./vm { inherit pkgs nixpkgs moduleDir nixnetPackageFile cyggPackage; };
 in
 {
   eval-checks = evalChecks;

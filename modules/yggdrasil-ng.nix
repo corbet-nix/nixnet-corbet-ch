@@ -101,6 +101,28 @@ let
     } > ${cfg.stateDir}/public
   '';
 
+  # --- failover (cygg) ---
+  fo = cfg.failover;
+  cyggConfig = toml.generate "cygg.toml" {
+    interval_secs = fo.intervalSecs;
+    failures = fo.failures;
+    hold_secs = fo.holdSecs;
+    startup_grace_secs = fo.startupGraceSecs;
+    return_to_preferred = fo.returnToPreferred;
+    state_file = "/var/lib/cygg/state.json";
+    site = lib.mapAttrsToList (
+      name: site:
+      {
+        inherit name;
+        inherit (site) subnets;
+        gateway = map (g: lib.filterAttrs (_: v: v != null) { inherit (g) name key probe; }) site.gateways;
+      }
+      // lib.optionalAttrs (site.pathProbe != null) { path_probe = site.pathProbe; }
+    ) fo.sites;
+  };
+  # run by the daemon unit after `prepare`, so the daemon never starts with a configuration the agent has not written
+  cyggRender = "${fo.package}/bin/cygg render ${cyggConfig} ${runDir}/node.toml";
+
   routeMtuCmds = lib.concatStringsSep "\n" (
     lib.mapAttrsToList (
       addr: mtu: "${pkgs.iproute2}/bin/ip -6 route replace ${addr}/128 dev ${cfg.interface} mtu ${toString mtu} advmss ${toString (mtu - 60)}"
@@ -261,6 +283,51 @@ in
       };
     };
 
+    failover = {
+      enable = lib.mkEnableOption "automatic gateway failover for routed networks (cygg): an agent probes the gateways of each site, and the daemon's remote subnets follow the chosen one (a restart of the daemon, which has no reload)";
+      package = lib.mkOption {
+        type = lib.types.package;
+        default = pkgs.cygg or (throw "nixnet.yggdrasilNg.failover.package: set it (packages.default of the cygg flake)");
+        description = "The cygg package.";
+      };
+      sites = lib.mkOption {
+        type = lib.types.attrsOf (lib.types.submodule {
+          options = {
+            subnets = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+              example = [ "192.168.42.0/24" ];
+              description = "The ranges of this site (the `inetv4` keyword too). A range may belong to one site only, and must not be in ckr.remoteSubnets.";
+            };
+            pathProbe = lib.mkOption {
+              type = lib.types.nullOr lib.types.str;
+              default = null;
+              description = "An IPv4 address inside the site that the current gateway answers: checks the routed path, not only the gateway node. Null = not checked.";
+            };
+            gateways = lib.mkOption {
+              type = lib.types.listOf (lib.types.submodule {
+                options = {
+                  name = lib.mkOption { type = lib.types.str; };
+                  key = lib.mkOption { type = lib.types.str; description = "Public key of the gateway node (hex)."; };
+                  probe = lib.mkOption {
+                    type = lib.types.nullOr lib.types.str;
+                    default = null;
+                    description = "Mesh address to probe; null = derived from the key.";
+                  };
+                };
+              });
+              description = "In order of preference; the first one is used at the start.";
+            };
+          };
+        });
+        default = { };
+      };
+      intervalSecs = lib.mkOption { type = lib.types.ints.positive; default = 2; description = "Seconds between probe rounds."; };
+      failures = lib.mkOption { type = lib.types.ints.positive; default = 3; description = "Missed rounds of the current gateway before another one is chosen."; };
+      holdSecs = lib.mkOption { type = lib.types.ints.unsigned; default = 30; description = "Minimum seconds between two switches (each one restarts the daemon and cuts connections)."; };
+      startupGraceSecs = lib.mkOption { type = lib.types.ints.unsigned; default = 10; description = "Seconds after the agent starts in which nothing is judged."; };
+      returnToPreferred = lib.mkOption { type = lib.types.bool; default = false; description = "Go back to the first gateway of a site when it answers again. Default: stay."; };
+    };
+
     routeMtu = lib.mkOption {
       type = lib.types.attrsOf (lib.types.ints.between 1280 65535);
       default = { };
@@ -344,7 +411,7 @@ in
             # configuration is switched (the key itself is in the identity file, which no generated option contains)
             // lib.optionalAttrs (cfg.expectedPublicKey != null) { YGG_EXPECTED_PUBLIC_KEY = cfg.expectedPublicKey; };
           serviceConfig = {
-            ExecStartPre = "${prepare}";
+            ExecStartPre = if fo.enable then [ "${prepare}" cyggRender ] else "${prepare}";
             ExecStart = "${cfg.package}/bin/yggdrasil -c ${runDir}/node.toml -l warn";
             ExecStartPost = lib.mkIf (cfg.routeMtu != { }) (pkgs.writeShellScript "yggdrasil-ng-routes" ''
               for i in $(seq 20); do ${pkgs.iproute2}/bin/ip link show ${cfg.interface} >/dev/null 2>&1 && break; sleep 0.5; done
@@ -411,6 +478,66 @@ in
           ) a.from
         ) cfg.access;
       }))
+
+      # automatic gateway failover: the agent (own user, CAP_NET_RAW only) probes and writes its state file; a path unit restarts the
+      # daemon when that file changes, and the daemon's own ExecStartPre renders the chosen gateways into its configuration
+      (lib.mkIf fo.enable {
+        assertions = [
+          {
+            assertion = cfg.ckr.enable && fo.sites != { };
+            message = "nixnet.yggdrasilNg.failover: needs ckr.enable and at least one site.";
+          }
+        ];
+        users.users.cygg = {
+          isSystemUser = true;
+          group = "cygg";
+          description = "cygg gateway failover agent";
+        };
+        users.groups.cygg = { };
+        systemd.tmpfiles.rules = [ "d /var/lib/cygg 0755 cygg cygg -" ];
+        systemd.services.cygg = {
+          description = "Gateway failover agent for the Yggdrasil-ng mesh";
+          wantedBy = [ "multi-user.target" ];
+          after = [ "yggdrasil-ng.service" ];
+          wants = [ "yggdrasil-ng.service" ];
+          serviceConfig = {
+            ExecStart = "${fo.package}/bin/cygg run ${cyggConfig}";
+            User = "cygg";
+            Group = "cygg";
+            StateDirectory = "cygg";
+            StateDirectoryMode = "0755";
+            Restart = "always";
+            RestartSec = 2;
+            AmbientCapabilities = [ "CAP_NET_RAW" ];
+            CapabilityBoundingSet = [ "CAP_NET_RAW" ];
+            NoNewPrivileges = true;
+            ProtectSystem = "strict";
+            ProtectHome = true;
+            PrivateTmp = true;
+            PrivateDevices = true;
+            ProtectKernelTunables = true;
+            ProtectKernelModules = true;
+            ProtectControlGroups = true;
+            LockPersonality = true;
+            MemoryDenyWriteExecute = true;
+            RestrictNamespaces = true;
+            RestrictRealtime = true;
+            RestrictAddressFamilies = [ "AF_INET" "AF_INET6" ];
+            SystemCallFilter = [ "@system-service" ];
+          };
+        };
+        systemd.paths.cygg-apply = {
+          wantedBy = [ "multi-user.target" ];
+          pathConfig.PathChanged = "/var/lib/cygg/state.json";
+        };
+        systemd.services.cygg-apply = {
+          description = "Restart the Yggdrasil-ng daemon with the gateways the agent chose";
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = "${pkgs.systemd}/bin/systemctl restart yggdrasil-ng.service";
+          };
+        };
+      })
 
       # the ingest forwarder: socket-activated, bound to the node address only
       (lib.mkIf (ingest.enable && !hasSockets) {
