@@ -767,3 +767,10 @@ Not: this does not stop a device from using its own address for anything it like
 Why: NetBird moves a route to another routing node by itself; the mesh daemon cannot (YGG-4), so the agent has to be what makes the mesh a replacement; the measured gap is printed.
 
 Not: a gateway whose daemon and mesh link are up but whose forwarding is broken is not detected by the mesh probe (the optional routed-path probe catches it); open connections are cut by the restart; this is not load balancing.
+
+### YGG-7 — a node can be gateway, holder of its own mesh address and client of another gateway at once
+**GIVEN** two nodes that each are the gateway of a network behind them, hold their own routed /32 address on the mesh interface and route the other's network and address under the other's key, plus a pure client with its own address, **THEN** every direction is reachable with the real source addresses (client to either network, network to network through both gateways, node address to node address, a service bound to a node's own address), a packet with a source that is not listed under the sender's key is not forwarded (also by a node acting as client), a restart of one node's daemon recovers by itself without touching the others, and a covering range and a more specific address under different keys coexist with the longest prefix winning.
+
+Why: srv and the Frankfurt nodes are exactly these three roles at once; the machines keep their addresses and ports when they move onto the mesh.
+
+Not: this is not failover (YGG-4, YGG-6), and the recovery time is printed, not bounded by a promise.

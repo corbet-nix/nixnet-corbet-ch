@@ -55,6 +55,7 @@ let
     ./yggdrasil-ckr.nix
     ./yggdrasil-ckr-failover.nix
     ./yggdrasil-ckr-source-binding.nix
+    ./yggdrasil-ckr-mixed-role.nix
   ] ++ [ (import ./yggdrasil-ckr-autofailover.nix { inherit pkgs cyggPackage; }) ];
 
   built = map (s: s // { drv = harness.mkTest s; }) specs;
