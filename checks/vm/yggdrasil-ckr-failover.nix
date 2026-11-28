@@ -128,6 +128,9 @@ in
 
     testScript = ''
       ${diag.testPrelude ifn}
+      # transient units get no PATH of their own: every systemd-run below passes the shell's
+      RUN = "systemd-run -E PATH=$PATH --unit="
+
       def masq(m):
           return nft_packets(m, "post", "masquerade")
 
@@ -139,16 +142,26 @@ in
           rows = [l.split() for l in client.succeed("cat /tmp/ping.log").splitlines() if l.strip()]
           return [(float(t), s == "up") for t, s in rows]
 
-      start_all()
-      for m in (client, gw1, gw2, lan):
-          m.wait_for_unit("multi-user.target")
-      for m in (client, gw1, gw2):
-          m.wait_for_unit("yggdrasil-ng.service")
-      wait_peers(client, ["${id.gw1.public}", "${id.gw2.public}"])
+      def settle(label, keys):
+          # after every configuration switch: the unit runs, the peering is up, one ping gets through; then say which config runs
+          client.wait_until_succeeds("systemctl is-active yggdrasil-ng.service", timeout=60)
+          wait_peers(client, keys, timeout=60)
+          client.wait_until_succeeds("ping -c1 -W2 10.20.0.2", timeout=60)
+          print("settled (%s): %s" % (label, client.succeed(
+              "systemctl show -p MainPID -p ActiveEnterTimestamp yggdrasil-ng.service | tr '\\n' ' '; "
+              "echo; sha256sum /run/yggdrasil-ng/node.toml | cut -c1-12; grep -A2 remote_subnets /run/yggdrasil-ng/node.toml").strip()))
 
+      both = ["${id.gw1.public}", "${id.gw2.public}"]
       try:
+          start_all()
+          for m in (client, gw1, gw2, lan):
+              m.wait_for_unit("multi-user.target", timeout=120)
+          for m in (client, gw1, gw2):
+              m.wait_for_unit("yggdrasil-ng.service", timeout=120)
+          wait_peers(client, both)
+
           # 1. the subnet under gw1 only: gw1 carries it, gw2 sees nothing
-          client.wait_until_succeeds("ping -c1 -W2 10.20.0.2", timeout=120)
+          settle("base, gw1 only", ["${id.gw1.public}"])
           print("masquerade packets before: gw1=%d gw2=%d" % (masq(gw1), masq(gw2)))
           assert masq(gw1) > 0 and masq(gw2) == 0
 
@@ -158,12 +171,13 @@ in
           print(client.execute("journalctl -u yggdrasil-ng --no-pager | grep -i -m3 'duplicate\\|CKR'")[1])
           client.fail("ping -c1 -W2 10.20.0.2")
 
-          # 3. back to the one-gateway config; then a live connection, a ping loop, and gw1 dies
+          # 3. back to the one-gateway config, wait until it really runs; then a live connection, a ping loop, and gw1 dies
           client.succeed("/run/booted-system/bin/switch-to-configuration test")
-          client.wait_until_succeeds("ping -c1 -W2 10.20.0.2", timeout=120)
-          lan.succeed("systemd-run --unit=rx socat -u TCP-LISTEN:7000,reuseaddr,fork OPEN:/tmp/rx.log,creat,append")
-          client.succeed("systemd-run --unit=pingloop sh -c 'while :; do if ping -c1 -W1 10.20.0.2 >/dev/null 2>&1; then echo \"$(date +%s.%N) up\"; else echo \"$(date +%s.%N) down\"; fi; sleep 0.2; done >> /tmp/ping.log'")
-          client.succeed("systemd-run --unit=tcpclient sh -c 'while :; do date +%s; sleep 1; done | socat -u - TCP:10.20.0.2:7000; echo exit=$? > /tmp/tcp.exit'")
+          settle("back to base", ["${id.gw1.public}"])
+          lan.succeed(RUN + "rx socat -u TCP4-LISTEN:7000,reuseaddr,fork OPEN:/tmp/rx.log,creat,append")
+          lan.wait_until_succeeds("ss -ltn | grep -q ':7000'", timeout=30)
+          client.succeed(RUN + "pingloop sh -c 'while :; do if ping -c1 -W1 10.20.0.2 >/dev/null 2>&1; then echo \"$(date +%s.%N) up\"; else echo \"$(date +%s.%N) down\"; fi; sleep 0.2; done >> /tmp/ping.log'")
+          client.succeed(RUN + "tcpclient sh -c 'while :; do date +%s; sleep 1; done | socat -u - TCP:10.20.0.2:7000; echo exit=$? > /tmp/tcp.exit'")
           lan.wait_until_succeeds("test $(wc -l < /tmp/rx.log) -ge 3", timeout=60)
 
           t_stop = now()
@@ -178,10 +192,11 @@ in
           # 4. the declared config changes to gw2 (restart of the client's mesh unit): measure the gap
           t_switch = now()
           client.succeed("/run/current-system/specialisation/gw2/bin/switch-to-configuration test")
-          client.wait_until_succeeds("awk -v t=%f '$1>t && $2==\"up\"' /tmp/ping.log | grep -q ." % t_switch, timeout=180)
+          client.wait_until_succeeds("awk -v t=%f '$1>t && $2==\"up\"' /tmp/ping.log | grep -q ." % t_switch, timeout=120)
           t_up = min(t for t, up in ping_log() if up and t > t_switch)
           print("MEASURED: LAN unreachable %.1f s after gw1 stopped, %.1f s after the switch started" % (t_up - t_stop, t_up - t_switch))
           assert t_up - t_switch < 90  # peer redial caps at 5 s (maxbackoff) plus session setup; 90 s is slack for slow CI nodes
+          settle("gw2", ["${id.gw2.public}"])
           print("masquerade packets after: gw2=%d" % masq(gw2))
           assert masq(gw2) > 0
 
@@ -192,8 +207,10 @@ in
           print(lan.succeed("ss -tn state all '( sport = :7000 )'"))
           # a new connection works through gw2
           client.succeed("echo fresh | socat -T3 - TCP:10.20.0.2:7000")
-      except Exception:
+      except BaseException:
           diag(client, gw1, gw2)
+          print(client.execute("cat /tmp/ping.log | tail -20; cat /tmp/tcp.exit; systemctl status tcpclient pingloop --no-pager")[1])
+          print(lan.execute("ss -ltnp; systemctl status rx --no-pager; wc -l /tmp/rx.log")[1])
           raise
     '';
   };

@@ -143,16 +143,21 @@ in
           # packets the gateway's forward chain saw from this inner source
           return nft_packets(gw, "ckrforward", "ip saddr %s " % src)
 
-      start_all()
-      for m in (clienta, clientb, clientc, gw, lan):
-          m.wait_for_unit("multi-user.target")
-      for m in (clienta, clientb, clientc, gw):
-          m.wait_for_unit("yggdrasil-ng.service")
-      wait_peers(gw, ["${id.a.public}", "${id.b.public}", "${id.c.public}"])
-      lan.succeed("systemd-run --unit=peers sh -c \"socat TCP-LISTEN:7000,reuseaddr,fork SYSTEM:'echo \\$SOCAT_PEERADDR >> /tmp/peers'\"")
-      lan.wait_for_open_port(7000)
+      import shlex
+      # transient units get no PATH of their own: every systemd-run below passes the shell's
+      RUN = "systemd-run -E PATH=$PATH --unit="
 
       try:
+          start_all()
+          for m in (clienta, clientb, clientc, gw, lan):
+              m.wait_for_unit("multi-user.target", timeout=120)
+          for m in (clienta, clientb, clientc, gw):
+              m.wait_for_unit("yggdrasil-ng.service", timeout=120)
+          wait_peers(gw, ["${id.a.public}", "${id.b.public}", "${id.c.public}"])
+          inner = "socat TCP4-LISTEN:7000,reuseaddr,fork SYSTEM:'echo $SOCAT_PEERADDR >> /tmp/peers'"
+          lan.succeed(RUN + "peers sh -c " + shlex.quote(inner))
+          lan.wait_until_succeeds("ss -ltn | grep -q ':7000'", timeout=30)
+
           # a. the LAN host sees each device by its own mesh address
           for m in (clienta, clientb):
               m.wait_until_succeeds("ping -c1 -W2 10.20.0.2", timeout=120)
@@ -165,7 +170,7 @@ in
           # b. clientb claims clientA's address: it leaves clientb through the tunnel interface, the gateway daemon drops it
           clientb.succeed("ip link add spoof0 type dummy && ip addr add 10.99.0.2/32 dev spoof0 && ip link set spoof0 up")
           f0 = fwd("10.99.0.2")
-          lan.succeed("systemd-run --unit=cap sh -c 'tcpdump -ni eth1 -c 1 icmp and src 10.99.0.2 > /tmp/cap 2>&1'")
+          lan.succeed(RUN + "cap sh -c 'tcpdump -ni eth1 -c 1 icmp and src 10.99.0.2 > /tmp/cap 2>&1'")
           clientb.execute("ping -I 10.99.0.2 -c3 -W1 10.20.0.2")
           sent = nft_packets(clientb, "out", "ip saddr 10.99.0.2 ")
           print("spoofed packets sent by clientb into ${ifn}: %d; the gateway forwarded %d of them" % (sent, fwd("10.99.0.2") - f0))
@@ -185,8 +190,9 @@ in
           # d. clientA reaches clientB's mesh address only if somebody routes it: nobody does
           clienta.fail("ping -c3 -W1 10.99.0.3")
           print(gw.execute("journalctl -u yggdrasil-ng --no-pager | tail -5")[1])
-      except Exception:
+      except BaseException:
           diag(clienta, clientb, clientc, gw)
+          print(lan.execute("ss -ltnp; systemctl status peers --no-pager; cat /tmp/peers")[1])
           raise
     '';
   };

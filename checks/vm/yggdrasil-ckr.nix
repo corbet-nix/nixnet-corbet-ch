@@ -77,6 +77,9 @@ in
         environment.systemPackages = [ pkgs.socat pkgs.tcpdump ];
         networking.interfaces.eth2.ipv4.addresses = pkgs.lib.mkForce [ { address = "10.20.0.1"; prefixLength = 24; } ];
         boot.kernel.sysctl."net.ipv4.ip_forward" = 1;
+        # the "internet" address lives on the LAN host's eth1; without this route the gateway would send it to its default route
+        # (the QEMU user network), where nothing answers, and the masquerade rule (oifname eth2) would never match
+        networking.interfaces.eth2.ipv4.routes = [ { address = inet; prefixLength = 32; via = "10.20.0.2"; } ];
         # the baseline has the NixOS firewall off, so `networking.firewall.extraCommands` would never run: the nftables tables are declared directly
         networking.nftables.enable = true;
         networking.nftables.tables.ckr = {
@@ -115,21 +118,23 @@ in
 
     testScript = ''
       ${diag.testPrelude ifn}
-      start_all()
-      for m in (client, gw, lan):
-          m.wait_for_unit("multi-user.target")
-      client.wait_for_unit("yggdrasil-ng.service")
-      gw.wait_for_unit("yggdrasil-ng.service")
-      wait_peers(client, ["${id.gw.public}"])
-
       try:
+          start_all()
+          for m in (client, gw, lan):
+              m.wait_for_unit("multi-user.target", timeout=120)
+          client.wait_for_unit("yggdrasil-ng.service", timeout=120)
+          gw.wait_for_unit("yggdrasil-ng.service", timeout=120)
+          wait_peers(client, ["${id.gw.public}"])
+
           # the home-LAN role: an IPv4 network behind the gateway, which the LAN host sees as the gateway's own address
-          client.wait_until_succeeds("ping -c1 -W2 10.20.0.2", timeout=120)
+          client.wait_until_succeeds("ping -c1 -W2 10.20.0.2", timeout=60)
           # the exit-node role: an address in the `inetv4` ranges, outside the LAN
           client.succeed("ping -c1 -W2 ${inet}")
-      except Exception:
+      except BaseException:
           diag(client, gw)
           capture(gw, client, "10.20.0.2")
+          capture(gw, client, "${inet}")
+          print(gw.execute("ip route get ${inet}")[1])
           raise
 
       # the LAN host does not know the mesh: it cannot reach the client's tunnel address (nothing routes it)
