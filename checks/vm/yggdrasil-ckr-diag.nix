@@ -28,7 +28,10 @@
         out = m.succeed("nft list chain ip ckr %s" % chain)
         for line in out.splitlines():
             if match in line:
-                return int(re.search(r"counter packets (\d+)", line).group(1))
+                found = re.search(r"counter packets (\d+)", line)
+                if found is None:
+                    raise Exception("the rule with %r in chain %s has no counter:\n%s" % (match, chain, out))
+                return int(found.group(1))
         raise Exception("no rule with %r in chain %s:\n%s" % (match, chain, out))
 
     def wait_peers(m, keys, timeout=90):

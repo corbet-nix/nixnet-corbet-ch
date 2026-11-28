@@ -134,7 +134,7 @@ in
       def now():
           return float(client.succeed("date +%s.%N").strip())
 
-      def log():
+      def ping_log():
           # (timestamp, is_up) of the client's ping loop
           rows = [l.split() for l in client.succeed("cat /tmp/ping.log").splitlines() if l.strip()]
           return [(float(t), s == "up") for t, s in rows]
@@ -171,7 +171,7 @@ in
           rx_at_stop = int(lan.succeed("wc -l < /tmp/rx.log").strip())
           # nothing else can carry the subnet: no automatic failover, so the loop stays down
           client.sleep(20)
-          late_up = [t for t, up in log() if up and t > t_stop + 10]
+          late_up = [t for t, up in ping_log() if up and t > t_stop + 10]
           print("answers 10..20 s after gw1 stopped, with gw2 up and the subnet declared on gw1 only: %d" % len(late_up))
           assert not late_up
 
@@ -179,7 +179,7 @@ in
           t_switch = now()
           client.succeed("/run/current-system/specialisation/gw2/bin/switch-to-configuration test")
           client.wait_until_succeeds("awk -v t=%f '$1>t && $2==\"up\"' /tmp/ping.log | grep -q ." % t_switch, timeout=180)
-          t_up = min(t for t, up in log() if up and t > t_switch)
+          t_up = min(t for t, up in ping_log() if up and t > t_switch)
           print("MEASURED: LAN unreachable %.1f s after gw1 stopped, %.1f s after the switch started" % (t_up - t_stop, t_up - t_switch))
           assert t_up - t_switch < 90  # peer redial caps at 5 s (maxbackoff) plus session setup; 90 s is slack for slow CI nodes
           print("masquerade packets after: gw2=%d" % masq(gw2))

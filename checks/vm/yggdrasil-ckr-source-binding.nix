@@ -104,7 +104,7 @@ in
         networking.nftables.tables.ckr = {
           family = "ip";
           content = ''
-            chain fwd {
+            chain ckrforward {
               type filter hook forward priority filter; policy accept;
               iifname "${ifn}" oifname "eth2" ip saddr 10.99.0.2 counter
               iifname "${ifn}" oifname "eth2" ip saddr 10.99.0.3 counter
@@ -141,7 +141,7 @@ in
       ${diag.testPrelude ifn}
       def fwd(src):
           # packets the gateway's forward chain saw from this inner source
-          return nft_packets(gw, "fwd", "ip saddr %s " % src)
+          return nft_packets(gw, "ckrforward", "ip saddr %s " % src)
 
       start_all()
       for m in (clienta, clientb, clientc, gw, lan):
@@ -169,7 +169,7 @@ in
           clientb.execute("ping -I 10.99.0.2 -c3 -W1 10.20.0.2")
           sent = nft_packets(clientb, "out", "ip saddr 10.99.0.2 ")
           print("spoofed packets sent by clientb into ${ifn}: %d; the gateway forwarded %d of them" % (sent, fwd("10.99.0.2") - f0))
-          print(gw.succeed("nft list chain ip ckr fwd"))
+          print(gw.succeed("nft list chain ip ckr ckrforward"))
           print("capture on the LAN host for src 10.99.0.2 (empty = nothing arrived): %s" % lan.succeed("cat /tmp/cap"))
           assert sent >= 3
           assert fwd("10.99.0.2") == f0   # bound to the key: dropped by the daemon before the kernel sees it
