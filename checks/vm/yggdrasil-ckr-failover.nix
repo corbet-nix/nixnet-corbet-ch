@@ -9,6 +9,8 @@
 { pkgs }:
 
 let
+  diag = import ./yggdrasil-ckr-diag.nix;
+  ifn = "ygg"; # the mesh interface, set on every node below
   ng = pkgs.callPackage ../../pkgs/yggdrasil-ng/package.nix { };
   id = {
     gw1 = {
@@ -45,17 +47,24 @@ let
 
   gateway = name: lanIp: meshIp: { ... }: {
     virtualisation.vlans = [ 1 2 ];
-    networking.firewall.allowedTCPPorts = [ 5351 ];
+    environment.systemPackages = [ pkgs.socat pkgs.tcpdump ];
     networking.interfaces.eth2.ipv4.addresses = pkgs.lib.mkForce [ { address = lanIp; prefixLength = 24; } ];
     boot.kernel.sysctl."net.ipv4.ip_forward" = 1;
-    networking.firewall.extraCommands = ''
-      iptables -t nat -A POSTROUTING -s 10.99.0.0/24 -o eth2 -j MASQUERADE
-      iptables -A FORWARD -i ygg0 -o eth2 -j ACCEPT
-      iptables -A FORWARD -i eth2 -o ygg0 -m state --state RELATED,ESTABLISHED -j ACCEPT
-    '';
+    # the baseline has the NixOS firewall off, so `networking.firewall.extraCommands` would never run: the nftables tables are declared directly
+    networking.nftables.enable = true;
+    networking.nftables.tables.ckr = {
+      family = "ip";
+      content = ''
+        chain post {
+          type nat hook postrouting priority srcnat; policy accept;
+          ip saddr 10.99.0.0/24 oifname "eth2" counter masquerade
+        }
+      '';
+    };
     nixnet.yggdrasilNg = {
       enable = true;
       package = ng;
+      interface = ifn;
       listen = [ "tcp://${meshIp}:5351" ];
       allowedPublicKeys = [ id.client.public ];
       expectedPublicKey = id.${name}.public;
@@ -82,10 +91,11 @@ in
       client = { lib, ... }: {
         imports = [ modules.yggdrasil-ng baseline (identityUnit id.client) ];
         virtualisation.vlans = [ 1 ];
-        environment.systemPackages = [ pkgs.socat ];
+        environment.systemPackages = [ pkgs.socat pkgs.tcpdump ];
         nixnet.yggdrasilNg = {
           enable = true;
           package = ng;
+          interface = ifn;
           peers = [ (uri "192.168.1.2" id.gw1.public) (uri "192.168.1.3" id.gw2.public) ];
           allowedPublicKeys = [ id.gw1.public id.gw2.public ];
           expectedPublicKey = id.client.public;
@@ -117,8 +127,9 @@ in
     };
 
     testScript = ''
+      ${diag.testPrelude ifn}
       def masq(m):
-          return int(m.succeed("iptables -t nat -L POSTROUTING -v -n -x | awk '/MASQUERADE/{print $1}'").strip())
+          return nft_packets(m, "post", "masquerade")
 
       def now():
           return float(client.succeed("date +%s.%N").strip())
@@ -133,6 +144,7 @@ in
           m.wait_for_unit("multi-user.target")
       for m in (client, gw1, gw2):
           m.wait_for_unit("yggdrasil-ng.service")
+      wait_peers(client, ["${id.gw1.public}", "${id.gw2.public}"])
 
       try:
           # 1. the subnet under gw1 only: gw1 carries it, gw2 sees nothing
@@ -181,8 +193,7 @@ in
           # a new connection works through gw2
           client.succeed("echo fresh | socat -T3 - TCP:10.20.0.2:7000")
       except Exception:
-          for m in (client, gw1, gw2):
-              print(m.execute("ip addr; ip route; journalctl -u yggdrasil-ng --no-pager | tail -30")[1])
+          diag(client, gw1, gw2)
           raise
     '';
   };

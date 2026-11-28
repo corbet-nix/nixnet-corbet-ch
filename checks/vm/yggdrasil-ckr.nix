@@ -7,6 +7,8 @@
 { pkgs }:
 
 let
+  diag = import ./yggdrasil-ckr-diag.nix;
+  ifn = "ygg"; # the mesh interface, set on every node below
   ng = pkgs.callPackage ../../pkgs/yggdrasil-ng/package.nix { };
   id = {
     gw = {
@@ -54,9 +56,11 @@ in
       client = { ... }: {
         imports = [ modules.yggdrasil-ng baseline (identityUnit id.client) ];
         virtualisation.vlans = [ 1 ];
+        environment.systemPackages = [ pkgs.socat pkgs.tcpdump ];
         nixnet.yggdrasilNg = {
           enable = true;
           package = ng;
+          interface = ifn;
           peers = [ gwUri ];
           allowedPublicKeys = [ id.gw.public ];
           expectedPublicKey = id.client.public;
@@ -70,17 +74,24 @@ in
       gw = { ... }: {
         imports = [ modules.yggdrasil-ng baseline (identityUnit id.gw) ];
         virtualisation.vlans = [ 1 2 ];
-        networking.firewall.allowedTCPPorts = [ 5351 ];
+        environment.systemPackages = [ pkgs.socat pkgs.tcpdump ];
         networking.interfaces.eth2.ipv4.addresses = pkgs.lib.mkForce [ { address = "10.20.0.1"; prefixLength = 24; } ];
         boot.kernel.sysctl."net.ipv4.ip_forward" = 1;
-        networking.firewall.extraCommands = ''
-          iptables -t nat -A POSTROUTING -s 10.99.0.0/24 -o eth2 -j MASQUERADE
-          iptables -A FORWARD -i ygg0 -o eth2 -j ACCEPT
-          iptables -A FORWARD -i eth2 -o ygg0 -m state --state RELATED,ESTABLISHED -j ACCEPT
-        '';
+        # the baseline has the NixOS firewall off, so `networking.firewall.extraCommands` would never run: the nftables tables are declared directly
+        networking.nftables.enable = true;
+        networking.nftables.tables.ckr = {
+          family = "ip";
+          content = ''
+            chain post {
+              type nat hook postrouting priority srcnat; policy accept;
+              ip saddr 10.99.0.0/24 oifname "eth2" counter masquerade
+            }
+          '';
+        };
         nixnet.yggdrasilNg = {
           enable = true;
           package = ng;
+          interface = ifn;
           listen = [ "tcp://192.168.1.2:5351" ];
           allowedPublicKeys = [ id.client.public ];
           expectedPublicKey = id.gw.public;
@@ -103,11 +114,13 @@ in
     };
 
     testScript = ''
+      ${diag.testPrelude ifn}
       start_all()
       for m in (client, gw, lan):
           m.wait_for_unit("multi-user.target")
       client.wait_for_unit("yggdrasil-ng.service")
       gw.wait_for_unit("yggdrasil-ng.service")
+      wait_peers(client, ["${id.gw.public}"])
 
       try:
           # the home-LAN role: an IPv4 network behind the gateway, which the LAN host sees as the gateway's own address
@@ -115,8 +128,8 @@ in
           # the exit-node role: an address in the `inetv4` ranges, outside the LAN
           client.succeed("ping -c1 -W2 ${inet}")
       except Exception:
-          for m in (client, gw):
-              print(m.execute("ip addr; ip route; ip -6 route; journalctl -u yggdrasil-ng --no-pager | tail -30")[1])
+          diag(client, gw)
+          capture(gw, client, "10.20.0.2")
           raise
 
       # the LAN host does not know the mesh: it cannot reach the client's tunnel address (nothing routes it)

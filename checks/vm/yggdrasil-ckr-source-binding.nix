@@ -8,6 +8,8 @@
 { pkgs }:
 
 let
+  diag = import ./yggdrasil-ckr-diag.nix;
+  ifn = "ygg"; # the mesh interface, set on every node below
   ng = pkgs.callPackage ../../pkgs/yggdrasil-ng/package.nix { };
   id = {
     gw = {
@@ -48,10 +50,22 @@ let
   # clients a, b, c are 192.168.1.1-3 on vlan 1; the gateway is .4
   client = name: addr: { ... }: {
     virtualisation.vlans = [ 1 ];
-    environment.systemPackages = [ pkgs.socat ];
+    environment.systemPackages = [ pkgs.socat pkgs.tcpdump ];
+    # the baseline has the NixOS firewall off: counters are nftables rules. The one that counts echo requests with source .2 leaving by the tunnel
+    networking.nftables.enable = true;
+    networking.nftables.tables.ckr = {
+      family = "ip";
+      content = ''
+        chain out {
+          type filter hook output priority filter; policy accept;
+          oifname "{ifn}" ip saddr 10.99.0.2 icmp type echo-request counter
+        }
+      '';
+    };
     nixnet.yggdrasilNg = {
       enable = true;
       package = ng;
+      interface = ifn;
       peers = [ gwUri ];
       allowedPublicKeys = [ id.gw.public ];
       expectedPublicKey = id.${name}.public;
@@ -81,19 +95,27 @@ in
       gw = { ... }: {
         imports = [ modules.yggdrasil-ng baseline (identityUnit id.gw) ];
         virtualisation.vlans = [ 1 2 ];
-        networking.firewall.allowedTCPPorts = [ 5351 ];
-        networking.interfaces.eth2.ipv4.addresses = pkgs.lib.mkForce [ { address = "10.20.0.1"; prefixLength = 24; } ];
+            networking.interfaces.eth2.ipv4.addresses = pkgs.lib.mkForce [ { address = "10.20.0.1"; prefixLength = 24; } ];
         boot.kernel.sysctl."net.ipv4.ip_forward" = 1;
-        # no masquerade: the LAN host sees the mesh address. The counters tell what reaches the forwarding path per source.
-        networking.firewall.extraCommands = ''
-          iptables -A FORWARD -i ygg0 -o eth2 -s 10.99.0.2 -j ACCEPT
-          iptables -A FORWARD -i ygg0 -o eth2 -s 10.99.0.3 -j ACCEPT
-          iptables -A FORWARD -i ygg0 -o eth2 -s 10.99.0.4 -j ACCEPT
-          iptables -A FORWARD -i eth2 -o ygg0 -m state --state RELATED,ESTABLISHED -j ACCEPT
-        '';
+        # no masquerade: the LAN host sees the mesh address. The baseline has the NixOS firewall off, so the counters per
+        # source are nftables rules (the daemon's drop shows as a counter that stays at 0).
+        environment.systemPackages = [ pkgs.socat pkgs.tcpdump ];
+        networking.nftables.enable = true;
+        networking.nftables.tables.ckr = {
+          family = "ip";
+          content = ''
+            chain fwd {
+              type filter hook forward priority filter; policy accept;
+              iifname "${ifn}" oifname "eth2" ip saddr 10.99.0.2 counter
+              iifname "${ifn}" oifname "eth2" ip saddr 10.99.0.3 counter
+              iifname "${ifn}" oifname "eth2" ip saddr 10.99.0.4 counter
+            }
+          '';
+        };
         nixnet.yggdrasilNg = {
           enable = true;
           package = ng;
+          interface = ifn;
           listen = [ "tcp://192.168.1.4:5351" ];
           # c is an allowed peer, but has no remote subnet entry
           allowedPublicKeys = [ id.a.public id.b.public id.c.public ];
@@ -116,15 +138,17 @@ in
     };
 
     testScript = ''
+      ${diag.testPrelude ifn}
       def fwd(src):
-          # packets of the gateway's FORWARD rule for this source
-          return int(gw.succeed("iptables -L FORWARD -v -n -x | awk '$8==\"%s\"{print $1}'" % src).strip())
+          # packets the gateway's forward chain saw from this inner source
+          return nft_packets(gw, "fwd", "ip saddr %s " % src)
 
       start_all()
       for m in (clienta, clientb, clientc, gw, lan):
           m.wait_for_unit("multi-user.target")
       for m in (clienta, clientb, clientc, gw):
           m.wait_for_unit("yggdrasil-ng.service")
+      wait_peers(gw, ["${id.a.public}", "${id.b.public}", "${id.c.public}"])
       lan.succeed("systemd-run --unit=peers sh -c \"socat TCP-LISTEN:7000,reuseaddr,fork SYSTEM:'echo \\$SOCAT_PEERADDR >> /tmp/peers'\"")
       lan.wait_for_open_port(7000)
 
@@ -140,19 +164,18 @@ in
 
           # b. clientb claims clientA's address: it leaves clientb through the tunnel interface, the gateway daemon drops it
           clientb.succeed("ip link add spoof0 type dummy && ip addr add 10.99.0.2/32 dev spoof0 && ip link set spoof0 up")
-          clientb.succeed("iptables -I OUTPUT -o ygg0 -s 10.99.0.2 -p icmp")
-          gw.succeed("iptables -Z FORWARD")
+          f0 = fwd("10.99.0.2")
           lan.succeed("systemd-run --unit=cap sh -c 'tcpdump -ni eth1 -c 1 icmp and src 10.99.0.2 > /tmp/cap 2>&1'")
           clientb.execute("ping -I 10.99.0.2 -c3 -W1 10.20.0.2")
-          sent = int(clientb.succeed("iptables -L OUTPUT -v -n -x | awk '$8==\"10.99.0.2\"{print $1}'").strip())
-          print("spoofed packets sent by clientb into ygg0: %d; the gateway forwarded %d of them" % (sent, fwd("10.99.0.2")))
-          print(gw.succeed("iptables -L FORWARD -v -n -x"))
+          sent = nft_packets(clientb, "out", "ip saddr 10.99.0.2 ")
+          print("spoofed packets sent by clientb into ${ifn}: %d; the gateway forwarded %d of them" % (sent, fwd("10.99.0.2") - f0))
+          print(gw.succeed("nft list chain ip ckr fwd"))
           print("capture on the LAN host for src 10.99.0.2 (empty = nothing arrived): %s" % lan.succeed("cat /tmp/cap"))
           assert sent >= 3
-          assert fwd("10.99.0.2") == 0   # bound to the key: dropped by the daemon before the kernel sees it
+          assert fwd("10.99.0.2") == f0   # bound to the key: dropped by the daemon before the kernel sees it
           # control: the same address from its real owner is forwarded
           clienta.succeed("ping -c1 -W2 10.20.0.2")
-          assert fwd("10.99.0.2") >= 1
+          assert fwd("10.99.0.2") > f0
 
           # c. an allowed peer without a remote subnet entry on the gateway is dropped on the inner source
           clientc.fail("ping -c3 -W1 10.20.0.2")
@@ -163,8 +186,7 @@ in
           clienta.fail("ping -c3 -W1 10.99.0.3")
           print(gw.execute("journalctl -u yggdrasil-ng --no-pager | tail -5")[1])
       except Exception:
-          for m in (clienta, clientb, clientc, gw):
-              print(m.execute("ip addr; ip route; journalctl -u yggdrasil-ng --no-pager | tail -30")[1])
+          diag(clienta, clientb, clientc, gw)
           raise
     '';
   };
