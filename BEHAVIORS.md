@@ -746,3 +746,17 @@ Not: this is not a firewall rule on the mesh interface; the refusal is in the pe
 Why: this is what the previous overlay did for us (home LAN via the server, exit node, service networks); the mesh must do it declaratively before it can replace it.
 
 Not: this is not a promise for any other network than the declared prefixes, and not a firewall; forwarding and masquerade are the gateway's own declarations.
+
+### YGG-4 — a gateway that goes away is replaced only by a declared config change
+**GIVEN** two gateways in front of the same LAN and a client that lists the LAN prefix under one gateway's key, **THEN** the same prefix under both keys is refused by the daemon (it does not start), the LAN stays unreachable while that gateway is down, and it is reachable again through the other gateway once the declared config names it and the mesh unit restarts; the gap is measured and printed.
+
+Why: before the mesh can replace the overlay, "what happens when the LAN gateway dies" must be a known fact, not an assumption of automatic failover.
+
+Not: this is not automatic failover and not a promise for connections open at the failover (the LAN host sees a different masquerade address; the outcome is printed, not asserted).
+
+### YGG-5 — the inner source address of a tunnelled packet is bound to the sender's key
+**GIVEN** a gateway that forwards without masquerade, two clients with their own mesh addresses and a third allowed peer with no remote subnet entry, **THEN** the LAN host sees each client by its own address, a packet whose inner source belongs to another client's entry never reaches the gateway's forwarding path, and neither does a packet from a key without an entry.
+
+Why: a destination site writes per-device rules on the mesh address; that is only worth anything if a device cannot borrow another device's address.
+
+Not: this does not stop a device from using its own address for anything it likes, and clients still cannot reach each other (nothing routes between them).

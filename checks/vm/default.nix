@@ -52,6 +52,8 @@ let
     ./wireless-secret-handling.nix
     ./yggdrasil-mesh.nix
     ./yggdrasil-ckr.nix
+    ./yggdrasil-ckr-failover.nix
+    ./yggdrasil-ckr-source-binding.nix
   ];
 
   built = map (s: s // { drv = harness.mkTest s; }) specs;
