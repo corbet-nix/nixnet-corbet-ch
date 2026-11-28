@@ -58,7 +58,7 @@ let
       content = ''
         chain out {
           type filter hook output priority filter; policy accept;
-          oifname "{ifn}" ip saddr 10.99.0.2 icmp type echo-request counter
+          oifname "${ifn}" ip saddr 10.99.0.2 icmp type echo-request counter
         }
       '';
     };
