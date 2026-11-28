@@ -33,11 +33,11 @@
         "rev": "8c0b026f631249daf27d43c0cfc0c279c50dbb2d",
         "revCount": 2,
         "type": "git",
-        "url": "file:///tmp/claude-1000/-home-richc/2d9ec6db-a637-4eb5-a9fb-21b6e5989ec8/scratchpad/cygg"
+        "url": "https://forge.corbet.ch/corbet-infra/cygg.git"
       },
       "original": {
         "type": "git",
-        "url": "file:///tmp/claude-1000/-home-richc/2d9ec6db-a637-4eb5-a9fb-21b6e5989ec8/scratchpad/cygg"
+        "url": "https://forge.corbet.ch/corbet-infra/cygg.git"
       }
     },
     "nixpkgs": {

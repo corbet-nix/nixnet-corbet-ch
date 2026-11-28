@@ -11,7 +11,7 @@
     };
     # the gateway failover agent. LOCAL PATH on this branch: replace it by the forge URL once the repository exists
     cygg = {
-      url = "git+file:///tmp/claude-1000/-home-richc/2d9ec6db-a637-4eb5-a9fb-21b6e5989ec8/scratchpad/cygg";
+      url = "git+https://forge.corbet.ch/corbet-infra/cygg.git";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
