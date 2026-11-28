@@ -760,3 +760,10 @@ Not: this is not automatic failover and not a promise for connections open at th
 Why: a destination site writes per-device rules on the mesh address; that is only worth anything if a device cannot borrow another device's address.
 
 Not: this does not stop a device from using its own address for anything it likes, and clients still cannot reach each other (nothing routes between them).
+
+### YGG-6 — a dead gateway is replaced by the client itself, within seconds, and the client stays put afterwards
+**GIVEN** a client with a failover agent that lists two gateways for a LAN prefix, **THEN** when the first gateway's daemon stops, the LAN is reachable again through the second one without any operator action and without the daemon ever being started with the same prefix under two keys; the client stays on the second gateway when the first one returns (and goes back only when `returnToPreferred` is set).
+
+Why: NetBird moves a route to another routing node by itself; the mesh daemon cannot (YGG-4), so the agent has to be what makes the mesh a replacement; the measured gap is printed.
+
+Not: a gateway whose daemon and mesh link are up but whose forwarding is broken is not detected by the mesh probe (the optional routed-path probe catches it); open connections are cut by the restart; this is not load balancing.

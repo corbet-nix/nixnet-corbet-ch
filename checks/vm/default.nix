@@ -23,6 +23,7 @@
   nixpkgs,
   moduleDir,
   nixnetPackageFile,
+  cyggPackage ? null,
 }:
 
 let
@@ -54,7 +55,7 @@ let
     ./yggdrasil-ckr.nix
     ./yggdrasil-ckr-failover.nix
     ./yggdrasil-ckr-source-binding.nix
-  ];
+  ] ++ [ (import ./yggdrasil-ckr-autofailover.nix { inherit pkgs cyggPackage; }) ];
 
   built = map (s: s // { drv = harness.mkTest s; }) specs;
 
