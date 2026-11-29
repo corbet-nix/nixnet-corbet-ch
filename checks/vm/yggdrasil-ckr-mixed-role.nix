@@ -43,7 +43,7 @@ let
   };
 
 
-  # vlan 1 carries the mesh links (meshA .1, meshB .2, meshC .3: the node names sort first, which is what numbers the addresses);
+  # vlan 1 carries the mesh links (meshA .1, meshB .2, meshC .3: the harness numbers the underlay addresses by the alphabetical order of ALL node names, so the two LAN hosts are named to sort last);
   # vlan 2 is network NA behind A (hostA), vlan 3 is network NB behind B (hostB)
   uri = ip: key: "tcp://${ip}:5351?key=${key}&maxbackoff=5s";
   na = "10.50.1.0/24";
@@ -160,7 +160,7 @@ in
           };
         };
       };
-      lana = { ... }: {
+      zlana = { ... }: {
         imports = [ baseline (service "svc-ha" "0.0.0.0" 7000) ];
         virtualisation.vlans = [ 2 ];
         networking.interfaces.eth1.ipv4.addresses = pkgs.lib.mkForce [ { address = "10.50.1.2"; prefixLength = 24; } ];
@@ -171,7 +171,7 @@ in
         networking.firewall.enable = false;
         environment.systemPackages = [ pkgs.socat ];
       };
-      lanb = { ... }: {
+      zlanb = { ... }: {
         imports = [ baseline (service "svc-hb" "0.0.0.0" 7000) ];
         virtualisation.vlans = [ 3 ];
         networking.interfaces.eth1.ipv4.addresses = pkgs.lib.mkForce [ { address = "10.50.2.2"; prefixLength = 24; } ];
@@ -202,8 +202,8 @@ in
       PROBES = [
           (meshc, "10.50.1.2", 7000),    # C -> host behind A
           (meshc, "10.50.2.2", 7000),    # C -> host behind B
-          (lana, "10.50.2.2", 7000),     # host behind A -> host behind B, through both gateways
-          (lanb, "10.50.1.2", 7000),
+          (zlana, "10.50.2.2", 7000),     # host behind A -> host behind B, through both gateways
+          (zlanb, "10.50.1.2", 7000),
           (mesha, "10.50.2.2", 7000),    # A as a client of B
           (meshb, "10.50.1.2", 7000),
           (mesha, "${bd}", 7001),        # own address <-> own address
@@ -219,14 +219,14 @@ in
 
       try:
           start_all()
-          for m in (mesha, meshb, meshc, lana, lanb):
+          for m in (mesha, meshb, meshc, zlana, zlanb):
               m.wait_for_unit("multi-user.target", timeout=120)
           for m in (mesha, meshb, meshc):
               m.wait_for_unit("yggdrasil-ng.service", timeout=120)
           wait_peers(mesha, ["${id.b.public}", "${id.c.public}"])
           wait_peers(meshb, ["${id.a.public}", "${id.c.public}"])
           wait_peers(meshc, ["${id.a.public}", "${id.b.public}"])
-          for m, port in ((lana, 7000), (lanb, 7000), (mesha, 7001), (meshb, 7001), (meshc, 7001)):
+          for m, port in ((zlana, 7000), (zlanb, 7000), (mesha, 7001), (meshb, 7001), (meshc, 7001)):
               m.wait_until_succeeds("ss -ltn | grep -q ':%d '" % port, timeout=60)
 
           # 2. every direction works, with the real source addresses
@@ -234,10 +234,10 @@ in
           while failing():
               assert time.monotonic() < deadline, "not reachable after 120 s: %s" % failing()
               meshc.sleep(2)
-          print("sources seen by the host behind A: %s" % seen(lana, "svc-ha"))
-          print("sources seen by the host behind B: %s" % seen(lanb, "svc-hb"))
-          assert seen(lana, "svc-ha") == sorted(["10.50.2.2", "${bd}", "${cd}"]), seen(lana, "svc-ha")
-          assert seen(lanb, "svc-hb") == sorted(["10.50.1.2", "${ad}", "${cd}"]), seen(lanb, "svc-hb")
+          print("sources seen by the host behind A: %s" % seen(zlana, "svc-ha"))
+          print("sources seen by the host behind B: %s" % seen(zlanb, "svc-hb"))
+          assert seen(zlana, "svc-ha") == sorted(["10.50.2.2", "${bd}", "${cd}"]), seen(zlana, "svc-ha")
+          assert seen(zlanb, "svc-hb") == sorted(["10.50.1.2", "${ad}", "${cd}"]), seen(zlanb, "svc-hb")
           assert seen(mesha, "svc-a") == sorted(["${bd}", "${cd}"]), seen(mesha, "svc-a")
           assert seen(meshb, "svc-b") == sorted(["${ad}", "${cd}"]), seen(meshb, "svc-b")
           assert seen(meshc, "svc-c") == sorted(["${ad}", "${bd}"]), seen(meshc, "svc-c")
