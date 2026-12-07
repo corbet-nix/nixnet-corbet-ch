@@ -4,7 +4,7 @@
 # Our branch of Yggdrasil-ng (the Rust rewrite of the Yggdrasil mesh router):
 # upstream v0.3.2 as of PR #43 (library mode: a userspace TCP/IP stack, so the
 # node can run without a TUN adapter or root, plus the `yggdrasil-proxy` binary
-# with SOCKS5 and port forwards), plus three small patches of ours, each an
+# with SOCKS5 and port forwards), plus small patches of ours, each an
 # upstream candidate:
 #
 #   ng-notsent.patch         TCP_NOTSENT_LOWAT on the peer sockets, env-driven
@@ -22,6 +22,15 @@
 #   ng-reconnect-quick.patch the first redial after a peering that stayed up 30 s
 #                            waits 100 ms instead of 2 s (a reverse proxy that
 #                            resets long-lived connections costs one short gap).
+#   ng-accept-wakeup.patch   (yggdrasil-stack) a TCP listener kept accepting only while
+#                            the sockets `accept` last saw changed state: a socket the
+#                            driver added for a new SYN never woke it, so one half-open
+#                            handshake in the backlog (a client that vanished after its
+#                            SYN) wedged the port silently until the backlog filled and
+#                            SYNs were dropped (nixnet#8, `--remote-tcp`). New listening
+#                            sockets now carry the accept waker, and a half-open
+#                            handshake is reset after connect_timeout (30 s) instead of
+#                            retransmitting its SYN-ACK forever and holding its slot.
 #
 # `static` (pkgsStatic, musl) gives a binary with no libc dependency, for hosts
 # with an old glibc and no Nix (a shared hosting account).
@@ -42,6 +51,7 @@ rustPlatform.buildRustPackage {
     ./ng-admin-framing.patch
     ./ng-admin-unix.patch
     ./ng-reconnect-quick.patch
+    ./ng-accept-wakeup.patch
   ];
   # the node daemon and the library-mode proxy (the proxy needs the cli feature)
   cargoBuildFlags = [ "-p" "yggdrasil" "-p" "yggdrasil-stack" "--features" "yggdrasil-stack/cli" ];

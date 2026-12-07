@@ -1,0 +1,260 @@
+diff --git a/crates/yggdrasil-stack/src/stack.rs b/crates/yggdrasil-stack/src/stack.rs
+index 8a62603..448c23a 100644
+--- a/crates/yggdrasil-stack/src/stack.rs
++++ b/crates/yggdrasil-stack/src/stack.rs
+@@ -3,6 +3,7 @@
+ use std::io;
+ use std::net::{Ipv6Addr, SocketAddrV6};
+ use std::sync::{Arc, Mutex, MutexGuard};
++use std::task::Waker;
+ use std::time::Duration;
+ 
+ use rand::Rng;
+@@ -55,7 +56,9 @@ pub struct StackConfig {
+     /// Connections per listening port that may be handshaking or waiting for
+     /// `accept`. Further SYNs are dropped (the client retransmits).
+     pub tcp_backlog: usize,
+-    /// How long `tcp_connect` waits for the handshake.
++    /// How long `tcp_connect` waits for the handshake. Also how long an
++    /// incoming handshake may stay half-open in a listener's backlog before
++    /// it is reset and its slot freed.
+     pub connect_timeout: Duration,
+     /// Per-socket UDP receive buffer in bytes.
+     pub udp_rx_buffer: usize,
+@@ -102,6 +105,10 @@ pub(crate) struct State {
+     pub(crate) sockets: SocketSet<'static>,
+     /// Listening port -> backlog of listening sockets.
+     pub(crate) listeners: FxHashMap<u16, Vec<SocketHandle>>,
++    /// Listening port -> waker of the task blocked in `accept`. Listening
++    /// sockets the driver adds for incoming SYNs get it registered, so their
++    /// handshake wakes `accept` even if no other socket of the backlog moves.
++    pub(crate) accept_wakers: FxHashMap<u16, Waker>,
+     pub(crate) icmp_idents: FxHashSet<u16>,
+     orphans: Vec<Orphan>,
+     /// Set once the driver has stopped; every socket operation then fails.
+@@ -203,7 +210,14 @@ impl State {
+             return false;
+         }
+         match new_listen_socket(config, port) {
+-            Ok(socket) => {
++            Ok(mut socket) => {
++                // `accept` registered its waker only on the sockets that existed
++                // when it last ran; without this, a handshake completing here
++                // would wait for another backlog socket to change state, which
++                // a half-open handshake never does.
++                if let Some(waker) = self.accept_wakers.get(&port) {
++                    socket.register_recv_waker(waker);
++                }
+                 backlog.push(sockets.add(socket));
+                 true
+             }
+@@ -308,6 +322,7 @@ impl Shared {
+                 device,
+                 sockets: SocketSet::new(Vec::new()),
+                 listeners: FxHashMap::default(),
++                accept_wakers: FxHashMap::default(),
+                 icmp_idents: FxHashSet::default(),
+                 orphans: Vec::new(),
+                 closed: false,
+@@ -721,4 +736,26 @@ mod tests {
+             .count();
+         assert_eq!(syn_received, 2);
+     }
++
++    /// A handshake whose client never answers the SYN-ACK must not hold its
++    /// backlog slot forever: it is reset after `connect_timeout`.
++    #[test]
++    fn half_open_handshake_times_out() {
++        let config = StackConfig { connect_timeout: Duration::from_millis(200), ..StackConfig::default() };
++        let shared = Shared::new(LOCAL, 1500, config);
++        {
++            let mut st = shared.lock();
++            let first = st.sockets.add(new_listen_socket(&shared.config, 80).unwrap());
++            st.listeners.insert(80, vec![first]);
++        }
++        shared.lock().device.rx.push_back(syn(5000, 80));
++        shared.poll();
++        assert_eq!(states(&shared), vec![tcp::State::SynReceived]);
++
++        std::thread::sleep(Duration::from_millis(300));
++        let (out, _) = shared.poll();
++        assert_eq!(states(&shared), vec![tcp::State::Closed]);
++        let rst = out.iter().any(|p| TcpPacket::new_checked(&p[40..]).is_ok_and(|t| t.rst()));
++        assert!(rst, "the client must get a RST");
++    }
+ }
+diff --git a/crates/yggdrasil-stack/src/tcp.rs b/crates/yggdrasil-stack/src/tcp.rs
+index caf6608..967c204 100644
+--- a/crates/yggdrasil-stack/src/tcp.rs
++++ b/crates/yggdrasil-stack/src/tcp.rs
+@@ -26,6 +26,10 @@ fn new_socket(config: &StackConfig) -> tcp::Socket<'static> {
+ 
+ pub(crate) fn new_listen_socket(config: &StackConfig, port: u16) -> io::Result<tcp::Socket<'static>> {
+     let mut socket = new_socket(config);
++    // A handshake whose client vanished would otherwise retransmit its SYN-ACK
++    // forever and hold a backlog slot; the timeout resets it (the socket goes
++    // Closed and `accept` re-arms it). Cleared once the connection is accepted.
++    socket.set_timeout(Some(config.connect_timeout.into()));
+     socket
+         .listen(port)
+         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
+@@ -285,6 +289,12 @@ impl TcpListener {
+         let Some(backlog) = st.listeners.get_mut(&self.port) else {
+             return Poll::Ready(Err(io::Error::new(io::ErrorKind::NotConnected, "listener closed")));
+         };
++        match st.accept_wakers.get_mut(&self.port) {
++            Some(w) => w.clone_from(cx.waker()),
++            None => {
++                st.accept_wakers.insert(self.port, cx.waker().clone());
++            }
++        }
+ 
+         for i in 0..backlog.len() {
+             let socket = st.sockets.get_mut::<tcp::Socket>(backlog[i]);
+@@ -298,6 +308,8 @@ impl TcpListener {
+                     socket.register_recv_waker(cx.waker());
+                 }
+                 _ => {
++                    // The handshake timeout is for the backlog only.
++                    socket.set_timeout(None);
+                     let local = socket.local_endpoint().map(to_std).unwrap_or_else(|| self.local_addr());
+                     let peer = socket.remote_endpoint().map(to_std).unwrap_or(local);
+                     let accepted = backlog.swap_remove(i);
+@@ -326,6 +338,7 @@ impl Drop for TcpListener {
+     fn drop(&mut self) {
+         {
+             let mut st = self.stack.shared.lock();
++            st.accept_wakers.remove(&self.port);
+             if let Some(backlog) = st.listeners.remove(&self.port) {
+                 for handle in backlog {
+                     if st.closed {
+diff --git a/crates/yggdrasil-stack/tests/proxy.rs b/crates/yggdrasil-stack/tests/proxy.rs
+index 3ad0d45..55d4621 100644
+--- a/crates/yggdrasil-stack/tests/proxy.rs
++++ b/crates/yggdrasil-stack/tests/proxy.rs
+@@ -2,7 +2,7 @@
+ 
+ mod common;
+ 
+-use std::net::SocketAddr;
++use std::net::{Ipv6Addr, SocketAddr};
+ use std::time::Duration;
+ 
+ use common::{within, Pair};
+@@ -165,6 +165,116 @@ async fn tcp_forward_chain() {
+     pair.close().await;
+ }
+ 
++/// A SYN from `src` to `dst:port` that nobody will ever complete: its SYN-ACK
++/// goes to an address no socket owns, so the handshake stays half-open, as when
++/// a mesh client vanishes after its first packet.
++fn half_open_syn(src: Ipv6Addr, dst: Ipv6Addr, src_port: u16, port: u16) -> Vec<u8> {
++    use smoltcp::phy::ChecksumCapabilities;
++    use smoltcp::wire::{IpAddress, IpProtocol, Ipv6Packet, Ipv6Repr, TcpControl, TcpPacket, TcpRepr, TcpSeqNumber};
++    let tcp = TcpRepr {
++        src_port,
++        dst_port: port,
++        control: TcpControl::Syn,
++        seq_number: TcpSeqNumber(1000),
++        ack_number: None,
++        window_len: 65535,
++        window_scale: None,
++        max_seg_size: Some(1280),
++        sack_permitted: false,
++        sack_ranges: [None; 3],
++        timestamp: None,
++        payload: &[],
++    };
++    let ip = Ipv6Repr {
++        src_addr: src,
++        dst_addr: dst,
++        next_header: IpProtocol::Tcp,
++        payload_len: tcp.buffer_len(),
++        hop_limit: 64,
++    };
++    let mut packet = vec![0u8; ip.buffer_len() + tcp.buffer_len()];
++    ip.emit(&mut Ipv6Packet::new_unchecked(&mut packet[..]));
++    tcp.emit(
++        &mut TcpPacket::new_unchecked(&mut packet[40..]),
++        &IpAddress::Ipv6(src),
++        &IpAddress::Ipv6(dst),
++        &ChecksumCapabilities::default(),
++    );
++    packet
++}
++
++/// Host echo service that can be stopped, to restart the upstream on the same address.
++async fn host_echo(addr: SocketAddr) -> (SocketAddr, tokio::task::JoinHandle<()>) {
++    let echo = TcpListener::bind(addr).await.unwrap();
++    let addr = echo.local_addr().unwrap();
++    // Connections live in the task's JoinSet: aborting the task closes them all.
++    let task = tokio::spawn(async move {
++        let mut conns = tokio::task::JoinSet::new();
++        loop {
++            let (mut s, _) = echo.accept().await.unwrap();
++            conns.spawn(async move {
++                let (mut r, mut w) = s.split();
++                let _ = tokio::io::copy(&mut r, &mut w).await;
++            });
++        }
++    });
++    (addr, task)
++}
++
++/// Issue #8 (nixnet): `--remote-tcp` stopped completing new mesh connections
++/// after its upstream restarted. The listener must keep accepting while a
++/// half-open handshake sits in its backlog and after the upstream comes back.
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn remote_tcp_survives_upstream_restart_and_half_open_syn() {
++    let pair = Pair::new().await;
++    let (upstream, echo) = host_echo("127.0.0.1:0".parse().unwrap()).await;
++    tokio::spawn(forward_remote_tcp(pair.sb.clone(), 4318, upstream));
++    let door = pair.b_addr(4318);
++
++    // Mesh connections through the door, as the senders keep them.
++    let mut live = Vec::new();
++    for i in 0..3 {
++        let mut s = within(pair.sa.tcp_connect(door)).await.unwrap();
++        s.write_all(format!("before {i}").as_bytes()).await.unwrap();
++        let mut back = vec![0u8; 8];
++        within(s.read_exact(&mut back)).await.unwrap();
++        live.push(s);
++    }
++
++    // A handshake that never completes: a SYN from A's subnet, whose
++    // SYN-ACKs nobody answers.
++    let mut src = [0u8; 16];
++    src[..8].copy_from_slice(&pair.a.subnet().0);
++    src[15] = 1;
++    pair.a
++        .rwc()
++        .write(&half_open_syn(Ipv6Addr::from(src), pair.sb.address(), 40000, 4318))
++        .await
++        .unwrap();
++    tokio::time::sleep(Duration::from_millis(300)).await;
++
++    // The upstream restarts on the same address; its sockets die.
++    echo.abort();
++    let _ = echo.await;
++    tokio::time::sleep(Duration::from_millis(100)).await;
++    let (_, _echo) = host_echo(upstream).await;
++    for mut s in live {
++        let mut buf = [0u8; 16];
++        let _ = within(s.read(&mut buf)).await;
++    }
++
++    // New mesh connections must reach the restarted upstream.
++    for i in 0..5 {
++        let mut s = within(pair.sa.tcp_connect(door)).await.unwrap();
++        let msg = format!("after {i}");
++        s.write_all(msg.as_bytes()).await.unwrap();
++        let mut back = vec![0u8; msg.len()];
++        within(s.read_exact(&mut back)).await.unwrap();
++        assert_eq!(back, msg.as_bytes());
++    }
++    pair.close().await;
++}
++
+ #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+ async fn udp_forward_chain() {
+     let pair = Pair::new().await;
