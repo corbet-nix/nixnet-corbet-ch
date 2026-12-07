@@ -972,6 +972,24 @@ let
       };
     }
   ];
+  # the same node with the fallback forwarder (ingestForward.fallback)
+  yggFbCfg = evalModules [
+    (moduleDir + "/yggdrasil-ng.nix")
+    {
+      nixnet.yggdrasilNg = {
+        enable = true;
+        package = yggFake;
+        peers = [ "tcp://192.0.2.6:5351" ];
+        ingestForward = {
+          enable = true;
+          address = "192.0.2.11";
+          target = "200:bbbb::1";
+          allowFrom = [ "10.11.42.0/24" ];
+          fallback = { port = 4319; target = "200:cccc::1"; };
+        };
+      };
+    }
+  ];
   yggUnit = yggCfg.systemd.services.yggdrasil-ng;
   yggR = yggCfg.nixnet.yggdrasilNg.rendered;
   yggDeclared = yggR.declared;
@@ -1030,6 +1048,17 @@ let
     (check "yggdrasil-ng ingestForward: the firewall admits the pod pools only, to the node address only" (
       lib.hasInfix "iptables -A nixos-fw -s 10.11.42.0/24 -d 192.0.2.11 -p tcp --dport 4318 -j nixos-fw-accept" yggCfg.networking.firewall.extraCommands
     ) yggCfg.networking.firewall.extraCommands)
+    (check "yggdrasil-ng ingestForward: without a fallback port no second forwarder exists, and the firewall admits the first port only" (
+      !(yggCfg.systemd.sockets ? yggdrasil-ingest-fallback) && yggR.ingestForward.fallback == { }
+      && !(lib.hasInfix "--dport 4319" yggCfg.networking.firewall.extraCommands)
+    ) "a fallback forwarder exists without a fallback port")
+    (check "yggdrasil-ng ingestForward.fallback: a second socket on the node address and port, forwarding to the fallback target, the same sources admitted" (
+      yggFbCfg.systemd.sockets.yggdrasil-ingest-fallback.listenStreams == [ "192.0.2.11:4319" ]
+      && lib.hasSuffix "systemd-socket-proxyd 200:cccc::1:4318" yggFbCfg.systemd.services.yggdrasil-ingest-fallback.serviceConfig.ExecStart
+      && yggFbCfg.nixnet.yggdrasilNg.rendered.ingestForward.fallback.forwardTo == "200:cccc::1:4318"
+      && lib.hasInfix "iptables -A nixos-fw -s 10.11.42.0/24 -d 192.0.2.11 -p tcp --dport 4319 -j nixos-fw-accept" yggFbCfg.networking.firewall.extraCommands
+      && yggFbCfg.systemd.sockets.yggdrasil-ingest.listenStreams == [ "192.0.2.11:4318" ]
+    ) "the fallback forwarder is not rendered as declared")
     (check "yggdrasil-ng ingestForward: a wildcard bind address is refused by an assertion" (
       builtins.any (a: !a.assertion) yggBadIngest.assertions
     ) "a wildcard bind address was accepted")

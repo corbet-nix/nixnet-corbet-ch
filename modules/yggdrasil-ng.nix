@@ -33,6 +33,9 @@
 let
   cfg = config.nixnet.yggdrasilNg;
   ingest = cfg.ingestForward;
+  # the second forwarder (ingestForward.fallback), when its port is set
+  fb = if ingest.enable && ingest.fallback.port != null then ingest.fallback else null;
+  fbPorts = lib.optional (fb != null) fb.port;
   toml = pkgs.formats.toml { };
 
   # Everything of the node's configuration except the private key (added at start).
@@ -362,6 +365,25 @@ in
         example = [ "10.11.42.0/24" ];
         description = "IPv4 source ranges (the pod pools) the host firewall admits to the forwarder; everything else is dropped.";
       };
+      fallback = {
+        port = lib.mkOption {
+          type = lib.types.nullOr lib.types.port;
+          default = null;
+          example = 4319;
+          description = "A second forwarder on the same node address and for the same sources, to a second mesh target (the fallback receiver when the first target fails): its listen port. null = none.";
+        };
+        target = lib.mkOption {
+          type = lib.types.str;
+          default = "";
+          example = "200:1111:2222:3333:4444:5555:6666:7777";
+          description = "Mesh address (IPv6, without brackets) of the fallback receiver.";
+        };
+        targetPort = lib.mkOption {
+          type = lib.types.port;
+          default = 4318;
+          description = "TCP port of the fallback receiver.";
+        };
+      };
     };
 
     rendered = lib.mkOption {
@@ -389,6 +411,10 @@ in
             inherit (ingest) address port target allowFrom;
             listen = "${ingest.address}:${toString ingest.port}";
             forwardTo = "${ingest.target}:${toString ingest.port}"; # systemd-socket-proxyd splits at the last colon and cannot take brackets
+            fallback = lib.optionalAttrs (fb != null) {
+              listen = "${ingest.address}:${toString fb.port}";
+              forwardTo = "${fb.target}:${toString fb.targetPort}";
+            };
           };
         };
 
@@ -557,7 +583,34 @@ in
             assertion = !(lib.elem ingest.address [ "0.0.0.0" "::" "" ]);
             message = "nixnet.yggdrasilNg.ingestForward.address must be one concrete address, never a wildcard.";
           }
+          {
+            assertion = fb == null || (fb.target != "" && fb.port != ingest.port);
+            message = "nixnet.yggdrasilNg.ingestForward.fallback: a target, and a port other than ingestForward.port.";
+          }
         ];
+        systemd.sockets.yggdrasil-ingest-fallback = lib.mkIf (fb != null) {
+          description = "Ingest forwarder into the mesh, fallback receiver (${ingest.address}:${toString fb.port})";
+          wantedBy = [ "sockets.target" ];
+          listenStreams = [ "${ingest.address}:${toString fb.port}" ];
+          socketConfig = {
+            FreeBind = true;
+            Accept = false;
+          };
+        };
+        systemd.services.yggdrasil-ingest-fallback = lib.mkIf (fb != null) {
+          description = "Ingest forwarder into the mesh, fallback receiver";
+          after = [ "yggdrasil-ng.service" ];
+          serviceConfig = {
+            ExecStart = "${pkgs.systemd}/lib/systemd/systemd-socket-proxyd ${fb.target}:${toString fb.targetPort}";
+            DynamicUser = true;
+            PrivateTmp = true;
+            PrivateDevices = true;
+            ProtectSystem = "strict";
+            ProtectHome = true;
+            NoNewPrivileges = true;
+            RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" ];
+          };
+        };
         systemd.sockets.yggdrasil-ingest = {
           description = "Ingest forwarder into the mesh (${ingest.address}:${toString ingest.port})";
           wantedBy = [ "sockets.target" ];
@@ -587,7 +640,7 @@ in
         nixnet.firewall.allow = [
           {
             protocol = "tcp";
-            ports = [ ingest.port ];
+            ports = [ ingest.port ] ++ fbPorts;
             sourcesV4 = ingest.allowFrom;
             comment = "ingest forwarder: pod pools only";
           }
@@ -596,10 +649,10 @@ in
 
       (lib.optionalAttrs hasNixosFirewall (lib.mkIf (ingest.enable && !useNixnetFirewall) {
         networking.firewall.extraCommands = lib.concatMapStringsSep "\n" (
-          src: "iptables -A nixos-fw -s ${src} -d ${ingest.address} -p tcp --dport ${toString ingest.port} -j nixos-fw-accept -m comment --comment yggdrasil-ingest"
+          src: lib.concatMapStringsSep "\n" (port: "iptables -A nixos-fw -s ${src} -d ${ingest.address} -p tcp --dport ${toString port} -j nixos-fw-accept -m comment --comment yggdrasil-ingest") ([ ingest.port ] ++ fbPorts)
         ) ingest.allowFrom;
         networking.firewall.extraStopCommands = lib.concatMapStringsSep "\n" (
-          src: "iptables -D nixos-fw -s ${src} -d ${ingest.address} -p tcp --dport ${toString ingest.port} -j nixos-fw-accept -m comment --comment yggdrasil-ingest || true"
+          src: lib.concatMapStringsSep "\n" (port: "iptables -D nixos-fw -s ${src} -d ${ingest.address} -p tcp --dport ${toString port} -j nixos-fw-accept -m comment --comment yggdrasil-ingest || true") ([ ingest.port ] ++ fbPorts)
         ) ingest.allowFrom;
       }))
     ]
