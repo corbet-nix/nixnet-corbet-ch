@@ -275,7 +275,7 @@ in
         type = lib.types.attrsOf (lib.types.listOf lib.types.str);
         default = { };
         example = {
-          "<peer public key hex>" = [ "192.168.42.0/24" ];
+          "<peer public key hex>" = [ "192.0.2.0/24" ];
         };
         description = "Networks reachable through a peer (its public key in hex). A peer's own TUN address must be listed for it too.";
       };
@@ -298,7 +298,7 @@ in
           options = {
             subnets = lib.mkOption {
               type = lib.types.listOf lib.types.str;
-              example = [ "192.168.42.0/24" ];
+              example = [ "192.0.2.0/24" ];
               description = "The ranges of this site (the `inetv4` keyword too). A range may belong to one site only, and must not be in ckr.remoteSubnets.";
             };
             pathProbe = lib.mkOption {

@@ -3,8 +3,8 @@
 #
 # The dead-man switch is the one part of this module that can, by design, take a firewall away. So
 # the question is not only "does it fire when it should" but "what is it allowed to leave behind",
-# and the second one has a production answer: on 2026-08-04 it left corbet-eu-vultr — a public host
-# and the overlay control plane — with no packet filter at all.
+# and the second one has a production answer: on 2026-08-04 it left a public host that also serves
+# as the overlay control plane with no packet filter at all.
 #
 # The sequence, because "arm only on a change" was already implemented and did not prevent it:
 # a host's FIRST nixnet ruleset is by definition a change, so the switch armed. Its snapshot was of
