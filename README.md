@@ -1,99 +1,118 @@
 # nixnet
 
-A small, resident, provider-agnostic failover daemon plus a NixOS (and
-`system-manager`) module surface. It solves one problem, in one generic
-shape, twice:
+`nixnet` is a NixOS and `system-manager` module set for declarative network
+management. Its core is a resident daemon (`nixnetd`, built from the `cnwk`
+flake input) that health-checks several candidate transports, ranks them by
+priority, damps winner changes with hysteresis, and publishes one winner:
+remote peers into a managed block of `/etc/hosts`, local uplinks as kernel
+route metrics. Providers such as `netbird-provider` contribute transports into
+that same engine.
 
-- **"Which address currently reaches peer X?"** — a named remote host may
-  be reachable over several transports (a LAN address, an overlay-VPN
-  address, ...); nixnet picks the best currently-healthy one and publishes
-  it so `ssh host-b`, `mount host-b:/export`, and everything else that
-  already resolves hostnames just work, with zero per-application
-  mesh-awareness.
-- **"Which local uplink should carry egress traffic right now?"** — a
-  machine with several local network interfaces (wired, WiFi, cellular)
-  should keep using the best currently-healthy one, with a flapping or
-  fragile one automatically deprioritized.
+Beyond the failover engine the repository ships modules that own the underlying
+network mechanisms themselves: an overlay client, a multi-peer mesh gateway,
+NetBird group/access model reconciliation, Cloudflare Tunnel ingress, an
+nftables host firewall, traffic shaping (`qos`), NetworkManager Wi-Fi profiles,
+a private WireGuard transit, and a closed Yggdrasil-ng mesh.
 
-Both are the same abstraction — *N candidate transports, priority-ordered,
-individually health-checked, hysteresis-damped, one deterministic winner
-published on change* — walked by the same engine. Only the **publish
-backend** differs (an `/etc/hosts` entry for peers; a kernel route metric
-for uplinks).
+It is one of the independent `nix*` repositories, each owning one concern
+of a NixOS fleet. `nixnet` covers transport selection and network mechanisms;
+it takes the `cnwk` (daemon source) and `cygg` (gateway failover agent) family
+repositories as flake inputs.
 
-Providers plug into this engine by contributing ordinary list entries into
-one shared schema, optionally backed by a tiny, stable **exec contract**
-(a script, JSON-on-stdout, an exit code) for transports whose address or
-health can't be known at Nix-eval time. Core never has provider-specific
-code in it — see [`docs/providers.md`](docs/providers.md) for the full
-contract, and `modules/netbird-provider.nix` for a complete, real,
-non-stub example.
+## Flake outputs
 
-`netbird-provider` ships first-party in this same repo: it wraps upstream
-`services.netbird` (never reimplementing NetBird's own install/config
-management) and adds the concrete, non-interactive fix for the failure
-class that motivated this project — local NetBird identity state going
-empty or stale, and the daemon silently falling back to a default
-management endpoint. It detects that drift precisely (including "looks
-connected but enrolled against the wrong server") and re-enrolls
-headlessly from a setup-key secret, failing loudly, never silently, when
-it can't.
+| Output | Contents |
+| --- | --- |
+| `nixosModules.core` / `.default` | The peer/uplink engine (`modules/core.nix`), which also imports the firewall module. `.default` is `.core`. |
+| `nixosModules.netbird-provider` | NetBird transport provider and reprovisioning. |
+| `nixosModules.bpftune` | Opt-in wrapper around NixOS `services.bpftune`. |
+| `nixosModules.qos` | Declarative traffic classes and shaping. |
+| `nixosModules.cloudflared-provider` | Cloudflare Tunnel health watchdog. |
+| `nixosModules.overlay` | NetBird overlay client / routing peer. |
+| `nixosModules.mesh-gateway` | Multi-identity NetBird embed gateway. |
+| `nixosModules.netbird-group-reconcile` | Peer-to-group membership reconciler. |
+| `nixosModules.netbird-access-model` | Declared NetBird access model with a read-only audit. |
+| `nixosModules.ingress` | Cloudflare Tunnel provisioning and DNS reconciliation. |
+| `nixosModules.wireguard` | Authenticated private dual-stack WireGuard transit. |
+| `nixosModules.yggdrasil-ng` | Closed Yggdrasil-ng mesh node. |
+| `nixosModules.wireless` | Radios, Wi-Fi networks, route metrics and power policy. |
+| `systemManagerModules.core` / `.default` | The same core engine for `system-manager`. |
+| `systemManagerModules.cloudflared-provider` | The cloudflared watchdog for `system-manager`. |
+| `systemManagerModules.backend` | Native package-name catalogue for foreign distributions. |
+| `systemManagerModules.wireguard` | The WireGuard transit for `system-manager`. |
+| `systemManagerModules.wireless` | The wireless module for `system-manager` (its primary plane). |
+| `packages.nixnet` / `.default` | The `nixnetd` and `nixnetctl` build from `cnwk`. |
+| `packages.yggdrasil-ng` / `.yggdrasil-ng-static` | The patched Yggdrasil-ng package and its static/musl variant. |
+| `lib.svcProxyConfig` | A pure function that renders a split-horizon nginx config and CoreDNS zone. |
+| `checks.<system>.*` | Eval-time checks, behaviour coverage, and VM tests. |
+| `formatter.<system>` | `nixfmt-rfc-style`. |
 
 ## Quickstart
 
 ```nix
 {
-  inputs.nixnet.url = "github:corbet-nix/nixnet-corbet-ch";
+  inputs.nixnet.url = "git+https://git.corbet.ch/corbet-nix/nixnet-corbet-ch.git?allRefs=1";
 }
 # host configuration.nix:
-imports = [ inputs.nixnet.nixosModules.default ];
+{ config, inputs, ... }:
+{
+  imports = [ inputs.nixnet.nixosModules.default ];
 
-nixnet.enable = true;
+  nixnet.enable = true;
 
-# ── Remote peer: LAN-preferred, overlay-fallback ──
-nixnet.peers."host-b" = {
-  hostnames = [ "host-b" ];
-  transports = [
-    {
-      address  = "192.0.2.20";      # TEST-NET-1 placeholder LAN address
-      priority = 10;                # lower wins when healthy
-      probe = { method = "tcp"; port = 22; intervalMs = 2000; timeoutMs = 800;
-                upThreshold = 2; downThreshold = 3; };
-    }
-    # The overlay transport is NOT hand-written here -- netbird-provider
-    # (below) contributes it automatically into this same transports list.
-  ];
-  hysteresis.minHoldMs = 10000;
-  onAllDown = "lastKnownGood";
-  lastKnownGood.maxAgeSec = 900;  # stop publishing an address no probe has
-                                  # confirmed for 15 min; null warns and
-                                  # keeps publishing it forever
-};
+  # A remote peer: LAN preferred, overlay supplied separately by netbird-provider.
+  nixnet.peers.host-b = {
+    hostnames = [ "host-b" ];
+    transports = [
+      {
+        address = "192.0.2.20";      # TEST-NET-1 placeholder
+        priority = 10;                # lower wins among healthy transports
+        probe = {
+          method = "tcp";
+          port = 22;
+          intervalMs = 2000;
+          timeoutMs = 800;
+          upThreshold = 2;
+          downThreshold = 3;
+        };
+      }
+    ];
+    hysteresis.minHoldMs = 10000;
+    onAllDown = "lastKnownGood";
+    lastKnownGood.maxAgeSec = 900;
+  };
 
-# ── Local dual-uplink: wired-preferred, wireless/cellular fallback ──
-nixnet.uplinks."internet" = {
-  transports = [
-    { interface = "wired0";    priority = 10;
-      probe = { method = "tcp"; target = "192.0.2.53"; port = 443;
-                intervalMs = 3000; upThreshold = 3; downThreshold = 5; }; }
-    { interface = "wireless0"; priority = 50;
-      probe = { method = "icmp"; target = "192.0.2.53"; bindToInterface = true;
-                intervalMs = 3000; upThreshold = 3; downThreshold = 5; }; }
-    { interface = "cellular0"; priority = 90;
-      probe = { method = "icmp"; target = "192.0.2.53"; bindToInterface = true;
-                intervalMs = 5000; timeoutMs = 1500; upThreshold = 3; downThreshold = 5; }; }
-  ];
-  hysteresis.minHoldMs = 15000;
-  publish = { routeMetric = true; metricBase = 100; metricStep = 50; };
-};
+  # Local dual uplink: wired preferred, wireless fallback.
+  nixnet.uplinks.internet = {
+    transports = [
+      {
+        interface = "wired0";
+        priority = 10;
+        probe = { method = "tcp"; target = "192.0.2.53"; port = 443; };
+      }
+      {
+        interface = "wireless0";
+        priority = 50;
+        probe = { method = "icmp"; target = "192.0.2.53"; bindToInterface = true; };
+      }
+    ];
+    hysteresis.minHoldMs = 15000;
+    publish = { routeMetric = true; metricBase = 100; metricStep = 50; };
+  };
+}
+```
 
-# ── netbird-provider: contributes host-b's overlay transport automatically ──
+Then optionally add the provider that contributes an overlay transport to the
+same peer:
+
+```nix
+imports = [ inputs.nixnet.nixosModules.netbird-provider ];
+
 nixnet.netbird = {
-  enable        = true;
-  managementUrl = "https://mesh.example.com";
-  setupKeyFile  = config.sops.secrets."nixnet-netbird-setup-key".path;
-  peers."host-b" = { priority = 50; };   # overlay address discovered dynamically
-
+  enable = true;
+  managementUrl = "https://mesh.example.org";
+  setupKeyFile = config.sops.secrets."nixnet-netbird-setup-key".path;
+  peers.host-b.priority = 50;
   reprovision = {
     enable = true;
     checkIntervalSec = 60;
@@ -101,876 +120,473 @@ nixnet.netbird = {
     driftFailureThreshold = 3;
   };
 };
-
-# Consumers just use it, with zero mesh-awareness:
-#   ssh host-b
-#   mount host-b:/export /mnt
 ```
 
-`imports = [ inputs.nixnet.nixosModules.netbird-provider ];` alongside
-`.default` to pull in the provider.
+The rendered config lives at `/etc/nixnet/config.json`; `nixnetd` reads it and
+updates the hosts file named by `nixnet.daemon.hostsFile` or the route metrics
+declared by each uplink.
 
-An uplink transport can rank differently behind a particular gateway with `gatewayPriority`: it maps the MAC
-address of the IPv4 default gateway the interface currently routes through to a priority that replaces
-`priority` while that gateway is in use. The MAC is read from the kernel's route and neighbour tables (no SSID,
-no NetworkManager), and the values must not tie with any other transport of the group. Here the Wi-Fi ranks
-below the 5G modem (50) only behind the home router, and keeps priority 10 on every other network:
+## How the engine fits together
 
-```nix
-{ interface = "wlp0s20f3"; priority = 10;
-  gatewayPriority."1c:ed:6f:82:14:65" = 90;   # home router: its line is needed elsewhere
-  probe = { method = "icmp"; target = "192.0.2.53"; bindToInterface = true; }; }
-```
+`nixnet.peers` and `nixnet.uplinks` share one transport schema. Each transport
+carries an address or interface, a priority (lower wins), and a probe. Every
+tick the daemon asks whether what is live differs from what is published; a
+winner change is held for the group's `hysteresis.minHoldMs` unless the current
+winner itself has failed.
 
-## How it fits together
+- Peers publish the winning address into the managed `# BEGIN nixnet` /
+  `# END nixnet` block of `nixnet.daemon.hostsFile`. With
+  `onAllDown = "lastKnownGood"` the last confirmed address is retained, bounded
+  by `lastKnownGood.maxAgeSec`; with `"unpublish"` the entry is removed so NSS
+  falls through to the next source.
+- Uplinks publish ordered route metrics with `ip route replace`. Every uplink
+  transport must set `interface`, and must set `probe.target` unless its probe
+  method is `exec`.
 
-```
-nixnet.peers / uplinks
-            |
-            v
- /etc/nixnet/config.json          (rendered once, at build time)
-            |
-            v
-      +------------+
-      |  nixnetd   |   one probe thread + ticker per transport
-      +-----+------+
-            |
-   every tick: does what is
-   live differ from what is
-   published? (TF-2)
-       /            \
-      v              v
-+-----------+  +---------------------------+
-| /etc/hosts|  | ip route replace default  |
-| (managed  |  | dev IFACE metric N        |
-|  block)   |  +---------------------------+
-+-----------+
-      |
-      v
-ssh, mount, curl, browsers --
-every ordinary NSS files-then-dns lookup
-```
-
-`nixnetd` is entirely Nix-unaware — it only ever reads
-`/etc/nixnet/config.json` and writes JSON/text elsewhere
-(`/var/lib/nixnet-hosts/hosts`, `/run/nixnet/status.json`,
-`/var/lib/nixnet/state.json`). The same binary works unmodified from a
-Nix-rendered config, a hand-written one, or a `system-manager` render.
-`status.json` reports the last hosts-file publication error globally and the
-last route-metric publication error for each uplink, so a healthy probe does
-not mask a publisher that failed to apply its decision. Every external `ip`
-read or mutation has a five-second wall-clock deadline, bounded output, and
-process-group cleanup; a stuck netlink helper becomes a reported publication
-error instead of stopping the daemon's supervised progress indefinitely.
-
-## Beyond peer/uplink: resident-daemon watchdogs
-
-nixnet's charter is broader than "peer address failover" + "uplink
-egress selection" — those are the two shapes that fit `nixnetd`'s own
-probe-and-publish engine, but the underlying idea is simpler and wider:
-**any declaratively-managed network connection that can fail and needs
-non-interactive recovery belongs in nixnet's namespace.** `netbird-provider`
-already does two things: it contributes NetBird's overlay address as a
-peer transport (the engine-shaped half), *and* it runs an independent
-drift-check/reprovision loop that catches "looks connected, isn't
-actually" and non-interactively re-enrolls (a daemon-health-watchdog
-half that has nothing to do with the engine at all).
-
-`cloudflared-provider` is the second half on its own, applied to a daemon
-that structurally can't be a peer transport: a Cloudflare Tunnel client
-is inbound-only (it *receives* public traffic; it never helps this host
-*reach* a peer), so it has no address to contribute. What it shares with
-NetBird is the failure mode — a wedged QUIC/HTTP2 edge connection that
-`Restart=on-failure` never sees, because the process never actually
-dies. `cloudflared-provider` probes cloudflared's own `/ready` health
-endpoint on a timer and restarts the tunnel service non-interactively
-past a drift threshold, same hysteresis-then-act shape as
-`netbird-provider`'s reprovisioning, no peer/uplink engine involved.
-
-```nix
-imports = [ inputs.nixnet.nixosModules.cloudflared-provider ]; # core.nix NOT required
-
-nixnet.cloudflared = {
-  enable = true;
-  tunnelUnit = "cloudflared-tunnel-00000000-0000-0000-0000-000000000000"; # bare unit name, no ".service"
-};
-```
-
-See `modules/cloudflared-provider.nix`'s own header comment for the full
-design note, and expect more providers in this second, non-transport
-shape over time as more "this can fail and should heal itself"
-candidates show up.
-
-## Owning the networking mechanism itself
-
-Everything above *observes* or *fails over between* connections someone
-else brought up. This repo also ships the modules that bring the
-connections up in the first place — the overlay network, the group
-membership that governs it, the multi-peer gateway that gives services
-their own identities on it, and the public ingress in front of them. None
-of these contribute a peer/uplink transport and none require
-`nixosModules.core`.
-
-- **`nixnet.overlay`** (`modules/overlay.nix`) — turn this host into a
-  NetBird overlay client, optionally the account's routing peer
-  (`advertiseRoutes`), with an external-device confinement rule
-  (`confineExternalRanges`/`confineExternalAllow`) closing the blanket
-  forward-accept hole a routing peer otherwise leaves open. Distinct from
-  `nixnet.netbird` (above): that module is about REACHING a specific peer
-  through the failover engine; this one is about THIS host's own overlay
-  membership. A host commonly runs both.
-
-  Its packet-path rules live in an nftables table this module **owns**
-  (`inet nixnet-overlay`), applied by its own unit — not in
-  `networking.firewall.extraCommands`. That matters for more than tidiness:
-  `extraCommands` is honoured by the iptables backend alone, so on an
-  nftables-backed firewall it is an eval error and on a host with
-  `networking.firewall.enable = false` it is discarded **with no error at
-  all**. A deny rule that can silently not exist is not a deny rule. Because
-  nftables lets several tables hook the same point and runs them all, this
-  table coexists with the nixpkgs firewall (either backend), a third-party
-  nftables ruleset, and NetBird's own tables, without any of them knowing it
-  is there. `nixnet.overlay.ruleset` is the rendered text, read-only, so you
-  can `nix eval` exactly what a host will load before it loads it.
-
-  Confinement is per address family and `confineExternalRanges` is a list:
-  a confined v4 source range cannot match v6 packets, so confining an
-  advertised v6 prefix takes its own v6 entry. Declaring one without the
-  other is an assertion error rather than a quietly unreachable rule — and
-  IPv6 forwarding is only enabled when a v6 prefix is actually advertised,
-  since turning on a forwarding plane this module writes no rules for is
-  worse than leaving it off.
-- **`nixnet.meshGateway`** (`modules/mesh-gateway.nix`) — one process
-  holding N self-hosted-NetBird identities (an embed client per configured
-  peer), L4-forwarding each to a real backend. Gives a service (or a
-  client-less machine) its own overlay address without running its own
-  NetBird client. Owns the systemd/config-rendering mechanism only —
-  `package` is a required option: bring your own build of a program that
-  reads the rendered JSON and speaks NetBird's embed-client library (see
-  the module's own header for why the binary itself is out of scope here).
-- **`nixnet.netbirdGroupReconcile`** (`modules/netbird-group-reconcile.nix`)
-  — keeps NetBird peer→group membership in sync with a declared IP-octet
-  addressing scheme, on a timer, so a group→group ACL grant picks up a
-  peer that enrolls later. Membership-only: never creates/deletes groups
-  or policies. `bands`/`catchAllGroup` are **live NetBird object names** —
-  see the module's own header warning before wiring this in.
-- **`nixnet.netbirdAccessModel`** (`modules/netbird-access-model.nix`) —
-  declares the SHAPE of a NetBird account's access control (which groups
-  exist, which directional policies connect them, which groups receive
-  which routes) as an option surface with assertions, plus a read-only
-  timer that audits the live account against it. Never creates, renames,
-  or deletes anything account-side — same boundary as
-  `netbirdGroupReconcile` above, which it wires into (one host's
-  `internalGroup` feeds `netbirdGroupReconcile.catchAllGroup` as a
-  default, so a group is named exactly once when both are enabled). See
-  the module's own header for the rename-in-place warning and the
-  operator runbook below for the exact ordered steps of a live rename.
-- **`nixnet.ingress`** (`modules/ingress.nix`) — provisions a Cloudflare
-  Tunnel (public hostname → local service ingress) plus an optional
-  host-side DNS reconciler. Companion to `nixnet.cloudflared` (the
-  watchdog, above), not a replacement — point the watchdog's `tunnelUnit`
-  at `"cloudflared-tunnel-${config.nixnet.ingress.tunnelId}"` to watch the
-  tunnel this module provisions.
-- **`nixnet.bpftune`** (`modules/bpftune.nix`) — an explicit opt-in to
-  NixOS's upstream `services.bpftune` daemon. It is a runtime transport
-  policy writer, not a baseline package: use it only on a host that owns its
-  kernel and networking policy. Foreign system-manager hosts can select their
-  native package through `nixnet.backend.bpftune` instead.
-- **`nixnet.wireguard`** (`modules/wireguard.nix`) — an authenticated,
-  private dual-stack transit. It transports private IPv4 and IPv6 addresses
-  over WireGuard; only a declared hub listener opens a public UDP port, and
-  forwarding is limited to the tunnel's own authenticated interface pair.
-- **`nixnet.wireless`** (`modules/wireless.nix`) — the radios a host has,
-  the networks it may join, and which of them stays powered on battery.
-  Renders one NetworkManager keyfile per declared network, with the key
-  appended at activation from a runtime path rather than rendered into the
-  world-readable store, and one per-radio route metric that ranks Wi-Fi
-  above the modem through the same lower-wins priority the failover engine
-  uses. See [Radios](#radios--declared-networks-a-ranked-link-and-a-key-that-stays-out-of-the-store).
-- **`lib.svcProxyConfig`** (`lib/svc-proxy-config.nix`) — not a module, a
-  pure function: turns a service registry into a split-horizon in-cluster
-  nginx config + CoreDNS zone, so an in-cluster caller of `<svc>.<zone>`
-  gets the same HTTPS experience as an overlay or public-tunnel caller.
-  `services.<name>.internal = true` creates only that in-cluster HTTP route;
-  it does not imply a public tunnel or overlay peer.
-  Called from a consumer's own flake `outputs` or host config, same as
-  `nixpkgs.lib` itself.
-
-The overlay, mesh-gateway, group-reconcile, access-model, ingress and
-bpftune modules are NixOS-only for now — each uses at least one primitive
-(`boot.kernel.sysctl`, `networking.firewall.extraCommands`, or upstream
-`services.cloudflared`) outside `system-manager`'s smaller option surface
-(see the `system-manager` section below for that boundary).
-`nixnet.wireguard` and `nixnet.wireless` are not: both are exported for
-`system-manager` too, and for `wireless` that is the primary plane — the
-host it was written for is a foreign distro whose own NetworkManager
-package `nixnet.backend` names.
-`netbirdAccessModel` itself only touches `systemd.services`/`.timers`
-(so it *could* run on `system-manager`), but it's listed here because it
-has no purpose without the overlay/reconcile mechanism the rest of this
-section brings up.
-
-### Renaming a live group or policy — the operator runbook
-
-`nixnet.netbirdAccessModel` and `nixnet.netbirdGroupReconcile` both
-declare **names**; neither ever calls a rename endpoint (see each
-module's own header). Renaming a group or policy that real policies
-already reference is safe, but only IN PLACE (same object `id`, new
-`name` field) — never "create a new one and delete the old one" (a new
-object gets a new `id`, orphaning every policy/route still pointing at
-the old one). Ordered steps, using a `workers → internal` /
-`workers-mesh → internal-mesh` / `workers-to-external →
-internal-to-external` rename as a worked, illustrative example (substitute your own real
-group/policy names):
-
-1. **Account-side, first:** `PUT` each object's existing `id` with only
-   its `name` field changed — the group, then each policy. This is
-   non-disruptive at every step: every rule/route still resolves the
-   same `id`, so mid-rename traffic behavior does not change at all.
-2. **Then** flip the Nix declaration — `groups.internal` (was
-   `groups.workers`), `policies.internal-mesh.{from,to}` /
-   `policies.internal-to-external.{from,to}` referencing `"internal"`,
-   and `nixnet.netbirdAccessModel.internalGroup = "internal"` — to match.
-   Set `renamedFrom` on the renamed group/policy entries to their old
-   name for one deploy cycle, so the audit (if `audit.enable`) can
-   confirm the old name is actually gone live, then remove `renamedFrom`.
-3. **If `nixnet.netbirdGroupReconcile` is also enabled**, its `bands`/
-   `catchAllGroup` must reference the SAME new names — flipping step 2
-   already does this for `catchAllGroup` if it was relying on
-   `netbirdAccessModel`'s default; a `bands` entry naming the group
-   explicitly needs its own edit.
-
-**What breaks if this runs out of order:**
-
-- **Flipping the Nix declaration BEFORE the account-side rename (step 2
-  before step 1)** is *safe*, just inert: `netbirdGroupReconcile` looks
-  up a group's `id` by matching its CURRENT live `name` — if nothing
-  live is yet named `"internal"`, it logs `WARN: managed group
-  'internal' absent` every tick and changes nothing (by design — it
-  never creates a group). `netbirdAccessModel`'s own assertions still
-  pass (they only check the declaration is internally consistent, never
-  reach the account), and its audit (if enabled) reports every renamed
-  group/policy as "declared, not found live by name" until step 1 lands.
-  Nothing is torn down; the mesh keeps working on the OLD names the
-  whole time.
-- **Doing the account-side rename as "create new + delete old" instead
-  of a `name`-only `PUT`** is the genuinely dangerous order this whole
-  model exists to catch: the new group gets a new `id`, so every
-  existing policy/route rule still lists the OLD (now-deleted) group's
-  `id` — NetBird drops those rule entries to a dangling reference, and
-  the flow that policy was supposed to allow silently stops being
-  allowed (or, for a route, stops being distributed) with no error
-  raised anywhere. This is exactly "a policy referencing a group that
-  does not exist" — always rename in place.
-
-## The firewall — one owner, derived rules
-
-`nixnet.firewall` (`modules/firewall.nix`, generator in `lib/ruleset.nix`)
-renders and applies this host's nftables ruleset: a default-deny input
-chain, an optional forward chain, no egress filtering. It is imported by
-`modules/core.nix` rather than offered as a separate module, and that is
-the whole design.
-
-**Why it lives here.** It used to be its own repo. A firewall repo cannot
-know how the host gets its address, so a default-drop input chain dropped
-the DHCP RENEW leg on a DHCP-addressed edge host. The initial DISCOVER
-goes out over AF_PACKET and never traverses netfilter, so the box came up
-addressed and looked healthy; the lease expired ~21h later and the host
-went dark with symptoms naming DNS, the metadata service and the overlay —
-everything except the firewall, because the change and the outage were
-most of a day apart. The missing rule is one line and nobody forgot it:
-the repo that rendered the ruleset had no way to see the fact that
-motivates it.
-
-So rules **derive from declared facts**, and each derived rule names its
-fact in the ruleset itself:
-
-- **DHCP client accepts** ← `nixnet.interfaces.<i>.addressing.v4 = "dhcp"`
-  (or `.v6`). A statically-addressed host does not carry them; a
-  SLAAC-addressed one gets no DHCPv6 accept either, because router
-  advertisements are ICMPv6, which the preamble already accepts. The
-  declaration also says *which* interface renews, so the accept is scoped
-  to it. Client direction only — accepting `dport 67` would quietly make
-  every DHCP-addressed host reachable as a DHCP *server*.
-- **Overlay confinement CIDRs** ← the octet band already declared in
-  `nixnet.netbirdGroupReconcile.bands`, plus
-  `nixnet.firewall.overlayConfinement.network` (the overlay's own /24 —
-  address space, not a boundary). The confined band defaults to
-  `excludeFromCatchAll.forBand`, the one the account already treats as
-  least-trust. The band is computed into exact CIDRs (an unaligned band
-  `3-9` renders `.3/32, .4/30, .8/31`, never a prefix that swallows
-  addresses nobody put in it) and published into
-  `nixnet.overlay.confineExternalRanges` as a default. Hand-writing the
-  same boundary twice is how the two quietly stop matching, and the
-  direction that fails is silent: a prefix narrower than the band leaves
-  the peers outside it unconfined with every rule still present.
-- **Forward accepts for the routed overlay path** ←
-  `nixnet.overlay.advertiseRoutes`. Every base chain at a hook sees the
-  packet and **any** chain's drop is final, so a drop-policy forward chain
-  in nixnet's table overrides the accepts the overlay module's own table
-  (and NetBird) rely on. On a routing peer those accepts are derived
-  rather than remembered.
-
-**What fails at evaluation, on the build host:**
-
-- a default-deny ruleset with neither `management.interfaces` nor
-  `trustedInterfaces` — the config that builds, activates, reports
-  success and strands a machine reachable only over the interface nobody
-  named;
-- an interface named in any rule that is not in `nixnet.interfaces` (a
-  misspelled interface matches nothing and fails **open**, silently, with
-  the rule still sitting there looking correct);
-- an interface whose `addressing` leaves a family unset — `unmanaged` is a
-  real answer and a different one from silence;
-- `forward.rules` without `forward.enable`, and a rule with neither
-  `ports` nor `portRanges`;
-- `nixnet.firewall.table` colliding with the table `nixnet.overlay`
-  renders into (both replace their table with `add; delete; define`, so
-  the one that applies second deletes the other's chains — leaving either
-  no input policy or no overlay confinement, both units green);
-- `nixnet.overlay.confineExternalRanges` not covering the derived band;
-- `networking.firewall`/`networking.nftables` left enabled alongside this
-  one — two default-drop input chains at one hook intersect rather than
-  combine, and neither configuration looks wrong on its own.
-
-**Guards that are not negotiable:**
-
-- **Never `flush ruleset`.** The ruleset replaces exactly one table with
-  `add; delete; define`, and turning the module off deletes that one table
-  and nothing else. This is also why the module owns its apply unit
-  instead of handing the text to `networking.nftables`: that module
-  defaults `flushRuleset` to true whenever it is given a raw ruleset and
-  concatenates the `flush ruleset` into the same transaction, which would
-  wipe k3s, docker, podman, libvirt and nixnet's own overlay table off the
-  host on every apply.
-- **Management interfaces first**, before the host's own rules and not
-  overridable by them.
-- **A failed apply is not a host with no firewall.** The apply unit runs
-  under `set -eu` and checks the loader explicitly, so its exit status
-  *is* the signal; the load is one `nft -f` transaction, so a failure
-  leaves the previous ruleset byte-identical; and a *finished* apply with
-  nixnet's table absent exits non-zero rather than reporting success — the
-  state a production host was found in, from a serial console, with
-  nothing on the host saying so. The unit deliberately has **no
-  `ExecStop`**: a changed ruleset makes the switch stop-and-start it, and
-  a teardown-on-stop would delete the firewall *before* trying to load its
-  replacement, turning a bad ruleset into an open host.
-- **Dead-man switch** (`autoRevert`, on by default): snapshot our table,
-  arm a timer, restore unless `nixnet-firewall-confirm` runs. It arms on a
-  ruleset **change**, never on a boot — arming every boot meant the timer
-  fired on every headless boot, nobody typed the confirmation, and the
-  revert (with no prior table to restore) deleted the firewall outright.
-  All firewall state transitions share one lock; a rejected generation is
-  blocked across reconcile, service restart and reboot, and durable state
-  advances only after the kernel marker verifies the load.
-- **Silent drops** for traffic that is dropped anyway: on the host this
-  generalises, 66% of kernel log lines were the firewall logging ordinary
-  LAN broadcast housekeeping — the noise that hid a real WireGuard drop.
-
-**Two tables, one host.** On a routing peer nixnet writes two nftables
-tables: this one (host policy) and `nixnet.overlay`'s (the overlay
-mechanism's confinement and source-NAT). That remains two writers — the
-firewall derives the confinement and asserts the two agree, it does not
-render the overlay's rules into its own table. The overlay's table name is
-read out of the text that module will actually load, not hardcoded, so
-renaming it there cannot silently stop the collision check from matching.
-
-**Both planes, one text, one unit.** `nixnet.firewall.ruleset` is
-read-only and rendered even when `enable` is false, so `nix eval` shows
-exactly what a host would load before it loads it. It is written to the
-store and copied to `/etc/nftables/nixnet.nft` for reading, and
-`nixnet-firewall.service` — same name on NixOS and on `system-manager` —
-loads the **store path**, so the unit's own text moves whenever a rule
-does. That is the only diff either delivery engine acts on:
-`system-manager` restarts a unit when the unit's store path changes and
-has no "a file this unit reads changed" notion at all, and it has no
-`networking.nftables` either (its `networking.firewall` is a mock that
-accepts the whole NixOS schema, warns, and touches nothing — for a
-firewall, silent success is the worst failure mode there is).
-
-`nixnet.firewall.enable = false` does not mean *absent*: the unit still
-runs, and its job becomes asserting nixnet's table is gone, so a
-generation that turns the firewall off cannot leave the previous one's
-rules in the kernel. On NixOS, `networking.firewall.enable = false` is
-required and asserted.
-
-```nix
-networking.firewall.enable = false;   # nixnet owns the input chain now
-
-nixnet.interfaces = {
-  wt0.addressing  = { v4 = "static"; v6 = "none"; };  # overlay tunnel
-  eth0.addressing = { v4 = "dhcp";   v6 = "slaac"; }; # DHCP: earns the renewal accepts
-};
-
-nixnet.firewall = {
-  enable = true;
-  management.interfaces = [ "wt0" ];   # the way back in, never removable
-  allow = [
-    { protocol = "tcp"; ports = [ 80 443 ]; comment = "public web"; }
-    { protocol = "udp"; portRanges = [{ from = 49160; to = 49360; }];
-      sourcesV4 = [ "192.0.2.0/24" ]; comment = "turn relay"; }
-  ];
-  silentDrops = [ { match = "udp dport 5355"; comment = "LLMNR"; } ];
-};
-```
-
-`experiments/render-check.nix` is the eval-time check for all of it —
-real NixOS evaluations, both directions on every derivation (a
-declared-DHCP host **gets** the accepts, a static host **does not**) and
-every refusal asserted by the message it must produce, not just by a
-count:
-
-```
-nix-instantiate --eval --strict experiments/render-check.nix -A ok
-```
-
-## Traffic classes — bulk never stalls the latency-critical flows (`nixnet.qos`)
-
-A shared uplink queues at its narrowest point, and on a VPS that is the provider's rate limit: a
-deep FIFO the node cannot reorder. `nixnet.qos` (NixOS only, `nixosModules.qos`) moves the queue
-onto the node. It shapes the uplink to `shaperPercent` (95) of a **measured** `rate` (there is no
-default), labels every packet with one of a few declared **classes** (control, database, drbd, app,
-bulk by default; ports, prefixes, mark, cgroup slice), and schedules them with HTB + fq_codel
-leaves or CAKE. Tunnel devices (WireGuard, an overlay's `cilium_wg0`) can be shaped on the inner
-packet with the same classes, because WireGuard clears the priority, the mark and the DSCP before
-the uplink sees the packet.
-
-```nix
-nixnet.qos = {
-  enable = true;
-  uplink = "ens18";
-  rate = 4750; # Mbit/s, measured
-  tunnels.cilium_wg0.rate = 3000;
-};
-systemd.services.zfs-send.serviceConfig.Slice = "nixnet-qos-bulk.slice";
-```
-
-Design, the measured encapsulation table, the Cilium bandwidth-manager conflict and the limits:
-[`docs/qos.md`](docs/qos.md). Behaviours `QOS-1` to `QOS-7` in `BEHAVIORS.md`; the latency tests
-boot a client, a router whose egress is a deliberately bloated FIFO, and a server, and compare a
-request/response flow's p99 with and without the module under the same bulk load.
-
-## Radios — declared networks, a ranked link, and a key that stays out of the store
-
-`nixnet.wireless` (`modules/wireless.nix`) declares the radios a host has
-(`wifi`/`wwan`), the Wi-Fi networks it may join, and which of them stays
-powered on battery. It renders one NetworkManager keyfile per network and
-one connection-default per radio; it does not fail over — `TF-1`/`TF-3`
-and the engine already do that, and this module feeds them.
-
-**Why it exists.** The Wi-Fi profiles it replaces were hand-made files in
-`/etc/NetworkManager/system-connections`, owned by nobody, including a
-duplicate stale profile for the same SSID whose key NetworkManager would
-only ever ask a human for. On a headless boot that is one line in the
-journal — `no secrets: No agents were available for this request` — and
-the host is simply not on a network. A declared profile stores the key
-itself (`psk-flags=0`), so association needs no session; a profile nixnet
-wrote and no longer declares is removed, so a rename cannot leave the
-duplicate behind.
-
-**The key never reaches the store.** `secretFile` is a runtime PATH, not
-the key and not a `types.path`: the store is world-readable on the host
-and world-copyable off it, so a key that lands there is published with no
-symptom at all. The template in the store carries the key-management
-flags and nothing else; `nixnet-wireless-profiles.service` appends the
-key's first line at activation into a 0600 root-owned file on a tmpfs, so
-the key exists on the host only while it is running. A `secretFile` under
-`/nix/store` is an evaluation error.
-
-**Quote a numeric key in YAML.** An all-digit pre-shared key is a string
-that looks like a number, and a sops/agenix YAML pipeline will treat it as
-one unless it is quoted: a leading zero disappears, and 19 digits or more
-overflows a 64-bit integer and comes back as a float —
-`12345678901234567890` re-emitted as `1.2345678901234567e+19`. Neither
-mangling shows up anywhere except as an association that fails claiming
-the key is wrong. Write `key: "0123456789…"`.
-
-**WPA3 gets PMF.** `security = "sae"` renders `pmf=3` (NetworkManager's
-*required*), because WPA3 mandates management-frame protection and a
-profile that leaves it to NetworkManager's global default is one an AP can
-simply refuse. `wpa-psk` deliberately does not: WPA2 does not mandate PMF,
-and forcing it on an AP that lacks it converts a working association into
-a silent refusal.
-
-**One ranking, two spellings.** A radio's `priority` is lower-wins, the
-same order as everything else in this repo. It becomes a route metric
-(`metricBase + priority`) applied to every connection on that device —
-including the modem's, which ModemManager creates and nixnet never writes
-— which is what makes "Wi-Fi outranks the modem" a fact about
-`ip route` rather than about a profile. Two radios sharing a priority is
-an eval error: equal metrics are two default routes the kernel picks
-between on its own, which is exactly `TF-3`. NetworkManager's own
-`autoconnect-priority` ranks the other way up, so the renderer negates
-into the positive half — a hand-made profile left on the host sits at 0
-and must not keep winning.
-
-**Power.** `powerPolicy.onBattery`/`.onAc` are `all` or `preferredOnly`.
-Under `preferredOnly` only the currently-winning radio's kind stays
-powered; with nothing associated at all, everything is powered on
-regardless, because a policy that can leave a host with no radio has
-stopped saving power. The switch is NetworkManager's per-KIND radio state
-(rfkill), so `preferredOnly` on a host with two radios of one kind is an
-eval error rather than a policy that powers down the winner too. It is
-applied by a boot unit, by a NetworkManager dispatcher script (the winner
-changes when a connection does) and by a udev rule on `power_supply` (the
-policy changes when the cable does) — all three call one script,
-`nixnet-radio-power`, which takes an optional `ac`/`battery` override.
-
-**The addressing method is derived, not assumed.** The profile's
-`ipv4`/`ipv6` method comes from `nixnet.interfaces.<if>.addressing`, so a
-radio declared `none` renders a profile that configures no IP and one
-declared `dhcp` renders `auto`. `static`/`unmanaged` have no honest
-rendering here and are an eval error rather than a profile that quietly
-DHCPs an interface someone declared static.
-
-```nix
-nixnet.interfaces.wlp0s20f3.addressing = { v4 = "dhcp"; v6 = "slaac"; };
-nixnet.interfaces.wwan0.addressing     = { v4 = "dhcp"; v6 = "none"; };
-
-nixnet.wireless = {
-  enable = true;
-  radios = {
-    wifi0 = { interface = "wlp0s20f3"; kind = "wifi"; priority = 10; };  # metric 110
-    modem = { interface = "wwan0";     kind = "wwan"; priority = 50; };  # metric 150
-  };
-  networks.home = {
-    radio      = "wifi0";
-    ssid       = "example-net";
-    security   = "sae";                       # or "wpa-psk" / "open"
-    secretFile = "/run/secrets/wlan-home";    # a PATH, read at activation
-  };
-  powerPolicy = { onBattery = "preferredOnly"; onAc = "all"; };
-};
-```
-
-`nixnet.wireless.profiles` is read-only and rendered even when `enable`
-is false — `nix eval` it to see exactly what a host will present to
-NetworkManager, key excluded. The same text lands on the host at
-`/etc/nixnet/wireless/`, as a symlink into the store, which is the copy
-you can read and the copy with no key in it.
+Providers never contain core logic. They add list entries to the same
+`nixnet.peers.<name>.transports` option through ordinary module merging; see
+`docs/providers.md`.
 
 ## Options reference
 
-`nixnet.qos` (`modules/qos.nix`, NixOS only; design in [`docs/qos.md`](docs/qos.md)):
+### `nixnet` (`modules/core.nix`)
 
-- `enable`, `uplink` (the shaped device), `rate` (the MEASURED sustainable egress rate in Mbit/s;
-  **no default**, enabling without it is refused), `shaperPercent` (95).
-- `engine` — `"htb"` (HTB + fq_codel leaves, the default) or `"cake"` (diffserv8).
-- `classes.<name>.{priority,share,dscp,match,description}` — `priority` 1 is served first and is
-  unique; `share` is the guaranteed percentage (HTB); `match` is a list of rules, each an AND of
-  `protocol`, `ports` (either direction) / `dport` / `sport`, `src`, `dst`, `cgroup`, `mark`.
-  `defaults.enable` declares the five fleet classes (control, database, drbd, app, bulk);
-  `defaultClass` names the class of everything unclaimed.
-- `slices.enable` — a `nixnet-qos-<class>.slice` per class; membership beats any port rule.
-- `tunnels.<device>.rate` — `null` labels the inner packets (VXLAN, IPsec), a number shapes the
-  device (WireGuard). `tunnels.<device>.vxlanPort` — for a label tunnel whose VXLAN packets are
-  re-injected through an ingress redirect before encryption (Cilium IPsec), which clears the
-  label: the uplink's `forward` hook then classifies those packets by the header inside them.
-- `dscp.{stamp,trustIncoming}`, `rttMs` (40), `memoryLimit` (MiB, 8), `gsoMaxSize`, `leafArgs`,
-  `cakeArgs`, `table`, `reconcile.{enable,interval}`.
-- `rendered` (read-only) — the exact nft and tc text the units run.
+| Option | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `nixnet.enable` | boolean | `false` | Enable the peer/uplink daemon and its publications. |
+| `nixnet.package` | package | built from the `cnwk` input | The `nixnetd`/`nixnetctl` package; override only to pin or patch. |
+| `nixnet.daemon.stateDir` | path | `/var/lib/nixnet` | Persistent daemon state; must live under `/var/lib`. |
+| `nixnet.daemon.runtimeDir` | string | `nixnet` | Runtime directory name under `/run`. |
+| `nixnet.daemon.hostsFile` | path | `/var/lib/nixnet-hosts/hosts` | File holding the live `/etc/hosts` content. |
+| `nixnet.daemon.defaultProbe.intervalMs` | positive integer | `3000` | Default probe interval for transports that do not set their own. |
+| `nixnet.daemon.defaultProbe.timeoutMs` | positive integer | `800` | Default probe timeout. |
+| `nixnet.daemon.defaultProbe.upThreshold` | positive integer | `2` | Default consecutive successes before a transport is healthy. |
+| `nixnet.daemon.defaultProbe.downThreshold` | positive integer | `3` | Default consecutive failures before a transport is unhealthy. |
+| `nixnet.peers` | attribute set of peer submodules | `{ }` | Remote hosts reachable over one or more transports. |
+| `nixnet.uplinks` | attribute set of uplink submodules | `{ }` | Local egress choices published as route metrics. |
+| `nixnet.interfaces` | attribute set of interface submodules | `{ }` | This host's own NIC inventory (MAC and declared addresses). |
 
-`nixnet.*` (`modules/core.nix`):
+#### `nixnet.peers.<name>`
 
-- `enable` — turn the engine on.
-- `package` — the `nixnetd`/`nixnetctl` build; override only to pin/patch.
-- `daemon.stateDir` (default `/var/lib/nixnet`), `daemon.runtimeDir`
-  (default `nixnet`, under `/run`), `daemon.hostsFile` (default
-  `/var/lib/nixnet-hosts/hosts` — under `/var/lib`, not `runtimeDir`:
-  `/run` is a fresh, empty tmpfs on every boot, so a symlink chain ending
-  there can never resolve before something has (re)created it *this
-  specific boot* — see the `system-manager` note below. A sibling of
-  `stateDir` rather than nested under it, so the file `/etc/hosts`
-  resolves to stays clear of whatever systemd does to `StateDirectory=`;
-  it must be readable by every process on the box, which is the entire
-  point of `/etc/hosts`).
-- `daemon.defaultProbe.{intervalMs,timeoutMs,upThreshold,downThreshold}` —
-  the single source of truth every transport's own `probe.*` field falls
-  back to when not set explicitly (defaults `3000`/`800`/`2`/`3` — ◐
-  reasoned, not measured across real hosts yet; see
-  `experiments/README.md` #001).
-- `peers.<name>.hostnames` — names to publish (e.g. `[ "host-b" ]`).
-- `peers.<name>.transports` — list of the shared transport type (below).
-- `peers.<name>.hysteresis.minHoldMs` (default `10000` — ◐, see
-  `experiments/README.md` #002).
-- `peers.<name>.onAllDown` — `"lastKnownGood"` (default; keep the last
-  address published, mark degraded) or `"unpublish"` (remove the entry,
-  let NSS fall through to DNS).
-- `peers.<name>.lastKnownGood.maxAgeSec` (default `null` = unbounded, and
-  it **warns at eval time**) — how long `"lastKnownGood"` may keep
-  publishing an address after the last successful probe that confirmed it.
-  Past that age the entry is *removed* from the hosts file and the peer
-  stays degraded; the moment a transport comes back it is published again.
-  The bound applies to state restored from disk at startup and to the
-  boot-time hosts seed, not only to time elapsed while the daemon ran — a
-  restart must not launder an old entry into a fresh-looking one. Unbounded
-  is not a trade-off but a leak: measured on a real estate, one peer stayed
-  published for eleven days across ~48,000 consecutive probe failures,
-  degraded in `status.json` and resolving perfectly for everyone who simply
-  asked the resolver. The default stays `null` because nothing measured
-  justifies a number — the tolerance belongs to whatever consumes the name
-  (see `BEHAVIORS.md` `STALE-2` and open question #2).
-- `uplinks.<name>.transports` — list of the shared transport type; every
-  entry **must** set `interface`.
-- `uplinks.<name>.hysteresis.minHoldMs` (default `15000` — ◐, same open
-  question as peers').
-- `uplinks.<name>.publish.routeMetric` (default `true`),
-  `.metricBase` (default `100`), `.metricStep` (default `10`).
-- `interfaces.<name>.addressing.v4` / `.v6` (default `null` on both) — how
-  this interface gets its address: `static`, `dhcp`, `slaac` (v6 only),
-  `none`, `unmanaged`. Declared in `modules/firewall.nix`, which extends
-  this same submodule, because it is the fact the DHCP client accepts
-  derive from (see [The firewall](#the-firewall--one-owner-derived-rules)).
-  `null` means *nobody said*, deliberately not the same state as
-  `unmanaged` (*somebody said this is not nixnet's*). nixnet never
-  configures addressing — it records how addressing happens so everything
-  downstream derives from it.
-- `interfaces.<name>.mac` (default `null`), `.addresses` (an attrset keyed
-  by role, e.g. `{ lan = "192.0.2.10"; }`, default `{ }`) — a FACT table
-  of this host's own NICs, independent of `peers`/`uplinks` (which pick a
-  winner among candidate transports at runtime) and of `enable` (these
-  entries, and their own `assertions`, apply even with the daemon off).
-  This is the table a domain like `nixhost` mirrors defensively
-  (`config.nixnet.interfaces or { }`) rather than hand-declaring its own
-  copy — see `interfaceType`'s comment in `modules/core.nix` for the
-  fact/policy line drawn against `transportType.address` and
-  `netbird-provider`'s `staticOverlayAddress`.
+| Option | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `hostnames` | list of strings | required | Names to publish, e.g. `[ "host-b" ]`. |
+| `transports` | list of transport submodules | `[ ]` | Candidate transports for this peer. |
+| `hysteresis.minHoldMs` | positive integer | `10000` | Minimum time between winner changes, unless the winner fails. |
+| `onAllDown` | `lastKnownGood` or `unpublish` | `lastKnownGood` | What to publish when every transport is down. |
+| `lastKnownGood.maxAgeSec` | null or positive integer | `null` | Maximum age of a retained last-known-good address; `null` is unbounded and warns at eval time. |
 
-The shared **transport** type (`peers.<name>.transports[]` and
-`uplinks.<name>.transports[]` both use this):
+#### `nixnet.uplinks.<name>`
 
-- `address` — a concrete reachable address (peers: required unless a
-  provider's exec probe supplies one dynamically; uplinks: usually left
-  null).
-- `interface` — local egress interface (required for uplinks; optional
-  for peers, to pin a probe to a NIC).
-- `priority` — lower number wins, among currently-healthy candidates.
-- `providerId` — observability tag only (e.g. `"netbird"`); never read by
-  engine logic.
-- `probe.method` — `"tcp"` (default), `"icmp"`, `"http"`, or `"exec"`.
-- `probe.target` — what's actually probed; defaults to `address` (peers).
-  Required for uplinks (no default there — enforced by an assertion, not
-  the type system, since both groups share this one submodule).
-- `probe.port` (default `22`), `probe.path` (default `"/"`, http only).
-- `probe.bindToInterface` — `SO_BINDTODEVICE` to `interface`, so a health
-  result genuinely reflects that NIC. Requires `CAP_NET_RAW`, granted
-  automatically whenever any transport needs it (see Security below).
-- `probe.intervalMs`/`timeoutMs`/`upThreshold`/`downThreshold` — each
-  defaults to the matching `daemon.defaultProbe.*` value.
-- `probe.exec` — required when `method = "exec"`. A **full command line**
-  (not a bare path — see `docs/providers.md`'s deviation note), argv[0]
-  already an absolute Nix store path. Run with no shell involved, every
-  tick, per the [provider contract](docs/providers.md).
+| Option | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `transports` | list of transport submodules | `[ ]` | Candidate transports; every entry must set `interface`. |
+| `hysteresis.minHoldMs` | positive integer | `15000` | Minimum time between winner changes. |
+| `publish.routeMetric` | boolean | `true` | Publish the winner as a route metric. |
+| `publish.metricBase` | unsigned integer | `100` | Metric assigned to the current winner. |
+| `publish.metricStep` | positive integer | `10` | Metric spacing for non-winners in rank order. |
 
-`nixnet.firewall.*` (`modules/firewall.nix`) — see
-[The firewall](#the-firewall--one-owner-derived-rules) for the failures
-each of these exists to prevent:
+#### Transport submodule (shared by peers and uplinks)
 
-- `enable` — render and apply the ruleset. Off by default, and off means
-  the table is asserted **absent** rather than unmentioned: the apply unit
-  exists either way (one oneshot per boot), so no host carries a previous
-  generation's rules. The assertions below only apply when it is on.
-- `table` (default `"nixnet"`) — the one `inet` table this module owns.
-  Never flushed, never shared; asserted not to collide with the table
-  `nixnet.overlay` renders into.
-- `management.interfaces` (default `[ ]`) — interfaces that ALWAYS keep
-  the management port open, emitted before the host's own rules and not
-  overridable by them. `management.port` (default `22`),
-  `management.rateLimitNew` (default `null`; an nftables `limit rate`
-  expression such as `"6/minute"`, which replaces the unconditional accept
-  with a rate-limited accept plus an explicit drop).
-- `trustedInterfaces` (default `[ ]`) — accept ALL inbound traffic on
-  these. A much bigger grant than `management.interfaces`, which opens
-  exactly one port.
-- `allow` — accept rules: `protocol` (`tcp`/`udp`), `ports`, `portRanges`
-  (`{ from; to; }`, mixes freely with `ports` in one nftables set),
-  `sourcesV4`/`sourcesV6` (empty means ANY — a real choice, not a default
-  to reach for), `interface`, `comment` (rendered into the ruleset, which
-  is what a future reader debugs from).
-- `silentDrops` — `{ match; comment; }` pairs dropped without logging.
-- `forward.enable` (default `false`) / `forward.rules` — a forward chain,
-  off by default because any base chain's drop is final across all tables.
-  On a routing peer the overlay path is accepted automatically.
-- `overlayConfinement.network` (default `null`) — the overlay's own /24;
-  set it to derive `nixnet.overlay.confineExternalRanges` from the
-  declared octet band. `overlayConfinement.band` (default: the band in
-  `excludeFromCatchAll.forBand`), `overlayConfinement.ranges` (read-only,
-  the derived CIDRs — `nix eval` it).
-- `autoRevert.enable` (default `true`) / `.seconds` (default `120`) — the
-  dead-man switch, armed on a ruleset change and disarmed by running
-  `nixnet-firewall-confirm`.
-- `ruleset` — read-only, the exact text both planes apply.
+| Option | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `id` | null or string | `null` | Stable persisted-state identity; derived deterministically when null. |
+| `address` | null or string | `null` | Concrete reachable address; required for peers unless supplied dynamically. |
+| `interface` | null or string | `null` | Local egress interface; required for uplinks, optional for peers. |
+| `priority` | integer | required | Lower number wins among healthy candidates. |
+| `gatewayPriority` | attribute set of integers | `{ }` | Maps an IPv4 default-gateway MAC to a replacement priority for this transport. |
+| `providerId` | null or string | `null` | Observability tag only, e.g. `"netbird"`. |
+| `probe.method` | `tcp`, `icmp`, `http`, or `exec` | `tcp` | Health-check method. |
+| `probe.target` | null or string | `address` for peers, otherwise `null` | What is actually probed. |
+| `probe.port` | null or port | `22` | TCP/HTTP probe port. |
+| `probe.path` | string | `/` | HTTP probe path. |
+| `probe.bindToInterface` | boolean | `false` | Bind the probe socket to `interface` with `SO_BINDTODEVICE` (needs `CAP_NET_RAW`). |
+| `probe.intervalMs` | positive integer | `daemon.defaultProbe.intervalMs` | Probe interval. |
+| `probe.timeoutMs` | positive integer | `daemon.defaultProbe.timeoutMs` | Probe timeout. |
+| `probe.upThreshold` | positive integer | `daemon.defaultProbe.upThreshold` | Successes needed to become healthy. |
+| `probe.downThreshold` | positive integer | `daemon.defaultProbe.downThreshold` | Failures needed to become unhealthy. |
+| `probe.exec` | null or string | `null` | Full command line used when `probe.method = "exec"`. |
 
-`nixnet.wireless.*` (`modules/wireless.nix`) — see
-[Radios](#radios--declared-networks-a-ranked-link-and-a-key-that-stays-out-of-the-store):
+#### `nixnet.interfaces.<name>`
 
-- `enable` — render the declared profiles and the ranking. Off means the
-  profiles nixnet wrote are **removed**, not unmentioned: the assembly
-  unit exists either way, exactly like the firewall's.
-- `backend` (default `"networkmanager"`, the only value today) — which
-  association mechanism renders this. A backend that cannot associate
-  (nix-darwin) is an eval error naming the selection, never a silent
-  no-op.
-- `radios.<id>.interface` / `.kind` (`wifi`/`wwan`) / `.priority`
-  (0–999, **lower wins**, must be unique across radios).
-- `networks.<id>.radio` (a key of `radios`, of kind `wifi`), `.ssid`,
-  `.security` (`sae` default, which also renders `pmf=3` / `wpa-psk`,
-  which does not / `open`), `.secretFile` (a runtime PATH whose FIRST
-  LINE is the key — quote it in YAML if it is all digits; required unless
-  `open`, refused under `/nix/store`), `.autoconnect` (default `true`),
-  `.priority` (0–999, lower wins among the networks of one radio).
-- `powerPolicy.onBattery` (default `"preferredOnly"`) /
-  `.onAc` (default `"all"`) — `all` or `preferredOnly`.
-- `metricBase` (default `100`) — a radio ranks at `metricBase + priority`
-  (◐ same open question as the uplink metric band, `BEHAVIORS.md` #1).
-- `nmcli` (default: the nixpkgs binary on NixOS, `nmcli` from `PATH`
-  elsewhere — on a foreign distro the distro owns NetworkManager and its
-  own client is the one that matches its daemon).
-- `profileDirectory` (default `/run/NetworkManager/system-connections`) —
-  a tmpfs, which is half of why the key never persists.
-- `profiles` — read-only, the rendered templates (no key). `nix eval` it.
+| Option | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `mac` | null or string | `null` | Hardware MAC; checked as six colon-separated hex octets when set. |
+| `addresses` | attribute set of strings | `{ }` | Address inventory keyed by role, e.g. `{ lan = "192.0.2.10"; }`. |
+| `addressing.v4` | null, `static`, `dhcp`, `none`, or `unmanaged` | `null` | How this interface obtains IPv4; `null` means "not stated". |
+| `addressing.v6` | null, `static`, `dhcp`, `slaac`, `none`, or `unmanaged` | `null` | How this interface obtains IPv6; `null` means "not stated". |
 
-`nixnet.netbird.*` (`modules/netbird-provider.nix`) — see
-[Quickstart](#quickstart) for a worked example and the module's own
-header comment for the full drift-detection and reprovisioning design:
+### `nixnet.firewall` (`modules/firewall.nix`, imported by core)
 
-- `enable`, `managementUrl`, `setupKeyFile` (a reusable, non-interactive
-  NetBird setup key — sops/agenix-provided, root-readable),
-  `hostnameOverride` (defaults to `networking.hostName`).
-- `peers.<name>.priority`, `.staticOverlayAddress` (leave null to discover
-  dynamically), `.probe.port` (default `22`).
-- `reprovision.enable` (default `true`),
-  `.checkIntervalSec` (default `60`, periodic safety net),
-  `.minReprovisionIntervalSec` (default `300`, rate limit between actual
-  `netbird up` attempts), `.driftFailureThreshold` (default `3`,
-  consecutive drift-shaped exec-probe failures before the reactive
-  trigger fires), `.connectTimeoutSec` (default `30`).
+| Option | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `nixnet.firewall.enable` | boolean | `false` | Apply a default-deny nftables input chain; when off, the unit asserts nixnet's table is absent. |
+| `nixnet.firewall.table` | string | `"nixnet"` | The one `inet` table this module owns. |
+| `nixnet.firewall.management.interfaces` | list of strings | `[ ]` | Interfaces that always keep the management port open. |
+| `nixnet.firewall.management.port` | port | `22` | Management port held open on those interfaces. |
+| `nixnet.firewall.management.rateLimitNew` | null or string | `null` | nftables `limit rate` expression applied to new management connections. |
+| `nixnet.firewall.trustedInterfaces` | list of strings | `[ ]` | Interfaces where all inbound traffic is accepted. |
+| `nixnet.firewall.allow` | list of rule submodules | `[ ]` | Accept rules, evaluated in declaration order after derived rules. |
+| `nixnet.firewall.silentDrops` | list of `{ match; comment; }` | `[ ]` | Traffic dropped without logging. |
+| `nixnet.firewall.forward.enable` | boolean | `false` | Create a drop-policy forward chain. |
+| `nixnet.firewall.forward.rules` | list of rule submodules | `[ ]` | Forward-chain accepts; only meaningful with `forward.enable`. |
+| `nixnet.firewall.forward.trustedInterfacePairs` | list of `{ ingress; egress; }` | `[ ]` | Interface pairs allowed to forward every protocol (for authenticated transit). |
+| `nixnet.firewall.overlayConfinement.network` | null or string | `null` | The overlay's own `/24`, used to derive confinement CIDRs from a declared band. |
+| `nixnet.firewall.overlayConfinement.band` | null or string | `null` | Band name to derive from; falls back to `netbirdGroupReconcile.excludeFromCatchAll.forBand`. |
+| `nixnet.firewall.overlayConfinement.ranges` | list of strings, read-only | derived | CIDRs derived from the confined band. |
+| `nixnet.firewall.autoRevert.enable` | boolean | `true` | Dead-man switch: snapshot and restore unless confirmed. |
+| `nixnet.firewall.autoRevert.seconds` | integer | `120` | Confirmation window before restoring the snapshot. |
+| `nixnet.firewall.reconcile.enable` | boolean | `true` | Periodically verify the declared ruleset is loaded and repair it if not. |
+| `nixnet.firewall.reconcile.intervalSec` | positive integer | `60` | Seconds between reconcile checks. |
+| `nixnet.firewall.metricsFile` | null or string | `/var/lib/nixnet-firewall/metrics.prom` | Prometheus textfile-collector output path, or `null`. |
+| `nixnet.firewall.tooling` | list of tool names | `[ "nft" ]` | Inspection tools installed on the host. |
+| `nixnet.firewall.ruleset` | lines, read-only | rendered | The exact nftables text the unit loads. |
 
-Every `peers.<name>` referenced under `nixnet.netbird.peers`
-must already exist under `nixnet.peers.<name>` (with its own
-`hostnames`) — the provider only ever *adds* one more transport to that
-peer's list.
+#### Firewall rule submodule
 
-`nixnet.overlay.*` (`modules/overlay.nix`):
+| Option | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `protocol` | `tcp` or `udp` | `tcp` | Transport protocol matched. |
+| `ports` | list of ports | `[ ]` | Discrete destination ports. |
+| `portRanges` | list of `{ from; to; }` | `[ ]` | Destination port ranges, mixed freely with `ports`. |
+| `sourcesV4` | list of strings | `[ ]` | IPv4 source prefixes; empty means any. |
+| `sourcesV6` | list of strings | `[ ]` | IPv6 source prefixes; empty means any. |
+| `interface` | null or string | `null` | Restrict to one declared inbound interface. |
+| `comment` | string | `""` | Comment rendered into the ruleset. |
 
-- `enable`, `managementUrl`, `hostname`, `setupKeyFile` — same shape as
-  `nixnet.netbird`'s equivalents, no defaults (environment-specific).
-- `advertiseRoutes` (default `[ ]`) — LAN CIDRs this peer routes into the
-  overlay; non-empty turns on kernel forwarding + source-NAT for the
-  reverse direction.
-- `confineExternalRanges`/`confineExternalAllow` (default `[ ]`/`[ ]`) —
-  restrict an untrusted overlay band to only the LAN hosts it's allowed to
-  reach, everything else dropped.
-- `overlayInterface` (default `"wt0"`, upstream's default tunnel
-  interface name).
+### `nixnet.backend` (`modules/backend.nix`, system-manager only)
 
-`nixnet.meshGateway.*` (`modules/mesh-gateway.nix`):
+| Option | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `nixnet.backend.enable` | boolean | `false` | Enable publishing native package names. |
+| `nixnet.backend.netbird.enable` | boolean | `false` | Select the native NetBird client. |
+| `nixnet.backend.netbird.ui.enable` | boolean | `false` | Select the NetBird tray companion. |
+| `nixnet.backend.cloudflared.enable` | boolean | `false` | Select the native cloudflared client. |
+| `nixnet.backend.networkManager.enable` | boolean | `false` | Select NetworkManager with wpa_supplicant. |
+| `nixnet.backend.networkManager.applet.enable` | boolean | `false` | Select `nm-applet`. |
+| `nixnet.backend.modemManager.enable` | boolean | `false` | Select ModemManager. |
+| `nixnet.backend.bluez.enable` | boolean | `false` | Select BlueZ and `bluez-utils`. |
+| `nixnet.backend.bluez.obex.enable` | boolean | `false` | Select the OBEX transfer backend. |
+| `nixnet.backend.bluez.hid2hci.enable` | boolean | `false` | Select `bluez-hid2hci`. |
+| `nixnet.backend.bpftune.enable` | boolean | `false` | Select bpftune. |
+| `nixnet.backend.selection` | list of strings, read-only | selected names | Catalogue keys selected before delivery resolution. |
+| `nixnet.backend.archPackages` | list of strings, read-only | resolved | Official-repository package names. |
+| `nixnet.backend.aurPackages` | list of strings, read-only | resolved | AUR package names, kept separate from `archPackages`. |
 
-- `enable`, `package` (required — see the module's own header),
-  `managementUrl`, `apiUrl`, `ageKeyFile`, `setupKeySecret`,
-  `apiTokenSecret` — all environment-specific, no defaults.
-- `setupKeyRuntimeFile`/`apiTokenRuntimeFile` (defaults under
-  `/run/secrets/nixnet-mesh-gateway-*`) — where the unsealed secrets land.
-- `stateDir` (default `/var/lib/nixnet-mesh-gateway`).
-- `peers.<name>.ip`, `.forwards[].{proto,listenPort,dial}` — one entry per
-  overlay identity this gateway holds; `privateKeyFile` is computed
-  internally (`<stateDir>/<name>/private.key`), never set by hand.
+### `nixnet.bpftune` (`modules/bpftune.nix`)
 
-`nixnet.netbirdGroupReconcile.*` (`modules/netbird-group-reconcile.nix`):
+| Option | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `nixnet.bpftune.enable` | boolean | `false` | Enable NixOS `services.bpftune`. |
 
-- `enable`, `apiUrl` (no default), `tokenFile` (defaults to
-  `nixnet.meshGateway.apiTokenRuntimeFile`'s own default — the two modules
-  share one token when both are enabled).
-- `bands[].{min,max,name}` (default `[ ]`) — octet ranges mapped to a
-  **live NetBird group name** each.
-- `catchAllGroup` (required whenever `bands` is non-empty) — the group
-  every reconciled peer joins, except a band named in
-  `excludeFromCatchAll.forBand` (default `null` — every band's members
-  also join the catch-all).
-- `onBootSec` (default `5min`), `interval` (default `10min`).
+### `nixnet.cloudflared` (`modules/cloudflared-provider.nix`)
 
-`nixnet.netbirdAccessModel.*` (`modules/netbird-access-model.nix`):
+| Option | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `nixnet.cloudflared.enable` | boolean | `false` | Enable the tunnel health watchdog. |
+| `nixnet.cloudflared.tunnelUnit` | string | required | Bare unit name to probe and restart (no `.service`, no `/`). |
+| `nixnet.cloudflared.metricsAddr` | string | `"127.0.0.1:20241"` | `host:port` of cloudflared's `/ready` metrics endpoint. |
+| `nixnet.cloudflared.checkIntervalSec` | positive integer | `60` | Health-probe interval. |
+| `nixnet.cloudflared.driftFailureThreshold` | positive integer | `3` | Consecutive drift-shaped failures before a restart. |
+| `nixnet.cloudflared.minRestartIntervalSec` | positive integer | `300` | Minimum time between restarts. |
 
-- `enable`, `internalGroup` (required — must be a key of `groups`; the
-  group meaning "every one of our own peers").
-- `groups.<name>.description` (required), `.renamedFrom` (default
-  `null` — set for one deploy cycle while a rename is in flight; see the
-  runbook above).
-- `policies.<name>.from`/`.to` (both must be keys of `groups`),
-  `.bidirectional` (default `false`), `.enabled` (default `true` —
-  audited but a mismatch is informational-only, see the option's own
-  description), `.renamedFrom` (default `null`), `.description` (default
-  `""`).
-- `routes.<name>.network` (the CIDR the audit matches a live route by —
-  two declared routes must not share one), `.distributeTo` (group names,
-  each must be a key of `groups`), `.description` (default `""`).
-- `audit.enable`, `.apiUrl` (no default), `.tokenFile` (defaults to
-  `nixnet.meshGateway.apiTokenRuntimeFile`'s own default — shared token
-  with the sibling modules), `.onBootSec` (default `5min`), `.interval`
-  (default `15min`).
-- Assertions: `internalGroup` must be a declared group; every
-  policy/route group reference must be declared; no two routes may share
-  a `network`; when `nixnet.netbirdGroupReconcile` is also enabled, every
-  one of its `bands[].name` must be a declared group. Wiring:
-  `nixnet.netbirdGroupReconcile.catchAllGroup` defaults to
-  `internalGroup` whenever both modules are enabled.
+### `nixnet.ingress` (`modules/ingress.nix`)
 
-`nixnet.ingress.*` (`modules/ingress.nix`):
+| Option | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `nixnet.ingress.enable` | boolean | `false` | Provision a Cloudflare Tunnel through `services.cloudflared`. |
+| `nixnet.ingress.tunnelId` | string | required | Cloudflare Tunnel UUID. |
+| `nixnet.ingress.credentialsFile` | path | `/run/secrets/cloudflared-credentials.json` | Tunnel credentials JSON. |
+| `nixnet.ingress.ingress` | list of ingress rules | `[ ]` | Public hostname to local service mappings. |
+| `nixnet.ingress.edgeIpVersion` | `4`, `6`, or `auto` | `auto` | Cloudflare edge IP version. |
+| `nixnet.ingress.transportProtocol` | `quic`, `http2`, or `auto` | `auto` | Tunnel transport protocol. |
+| `nixnet.ingress.dnsReconcile.enable` | boolean | `false` | UPSERT DNS records for ingress hostnames. |
+| `nixnet.ingress.dnsReconcile.apiTokenFile` | path | `/run/secrets/cloudflared-cf-api-token` | Cloudflare DNS-edit API token file. |
+| `nixnet.ingress.dnsReconcile.zone` | string | required when enabled | Cloudflare zone for the records. |
+| `nixnet.ingress.dnsReconcile.onCalendar` | string | `*:0/15` | systemd `OnCalendar` for the reconcile timer. |
+| `nixnet.ingress.dnsReconcile.foreignTunnels` | list of strings | `[ ]` | CNAME targets owned elsewhere; records pointing at them are left alone. |
+| `nixnet.ingress.dnsReconcile.mgmtRecords` | attribute set of strings | `{ }` | Internal hostname to internal IP, UPSERTed as proxied=false A-records. |
 
-- `enable`, `tunnelId` (required), `credentialsFile` (default
-  `/run/secrets/cloudflared-credentials.json`).
-- `ingress[].{hostname,service,path}` (default `[ ]`) — this module
-  appends the `http_status:404` catch-all itself.
-- `edgeIpVersion` (default `"auto"`), `transportProtocol` (default
-  `"auto"`).
-- `dnsReconcile.enable`, `.apiTokenFile` (default
-  `/run/secrets/cloudflared-cf-api-token`), `.zone` (required),
-  `.onCalendar` (default `*:0/15`), `.mgmtRecords` (attrset of
-  hostname → internal IP, UPSERTed as proxied=false A-records).
+`nixnet.ingress.ingress[].hostname` (string, required),
+`nixnet.ingress.ingress[].service` (string, required), and
+`nixnet.ingress.ingress[].path` (null or string, default `null`).
 
-`lib.svcProxyConfig` (`lib/svc-proxy-config.nix`) — a function, not a
-module option tree; called as
-`inputs.nixnet.lib.svcProxyConfig { inherit lib services machines zone proxyClusterIP l4ClusterIpPrefix; }`.
-See the file's own header for the full `services.<name>` input shape and
-the HTTP-vs-L4-direct split it renders. HTTP membership is explicit on any
-of three independent axes: `internal`, `public`, or `nb`; an entry with all
-three false produces no named HTTP route.
+### `nixnet.meshGateway` (`modules/mesh-gateway.nix`)
 
-## Non-NixOS hosts (via `system-manager`)
+| Option | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `nixnet.meshGateway.enable` | boolean | `false` | Run the multi-identity embed gateway. |
+| `nixnet.meshGateway.package` | package | required | The embed-client binary that reads the rendered config. |
+| `nixnet.meshGateway.managementUrl` | string | required | NetBird management URL. |
+| `nixnet.meshGateway.apiUrl` | string | required | NetBird API base used to pin overlay addresses. |
+| `nixnet.meshGateway.ageKeyFile` | path | required | age key that decrypts the two sealed secrets. |
+| `nixnet.meshGateway.setupKeySecret` | path | required | sops-encrypted reusable setup key. |
+| `nixnet.meshGateway.apiTokenSecret` | path | required | sops-encrypted API token. |
+| `nixnet.meshGateway.setupKeyRuntimeFile` | path | `/run/secrets/nixnet-mesh-gateway-setupkey` | Where the unsealed setup key is written. |
+| `nixnet.meshGateway.apiTokenRuntimeFile` | path | `/run/secrets/nixnet-mesh-gateway-apitoken` | Where the unsealed API token is written. |
+| `nixnet.meshGateway.stateDir` | path | `/var/lib/nixnet-mesh-gateway` | Per-peer embed identities. |
+| `nixnet.meshGateway.peers` | attribute set of peer submodules | `{ }` | One overlay identity per entry. |
 
-`nixosModules.netbird-provider` needs the upstream NixOS NetBird service
-and is therefore not exported for system-manager. For a non-NixOS Linux
-box applying the core daemon config with
-[numtide/system-manager](https://github.com/numtide/system-manager)
-instead, import `systemManagerModules.core`:
+`nixnet.meshGateway.peers.<name>.ip` (string, required) and
+`nixnet.meshGateway.peers.<name>.forwards` (list, default `[ ]`) of
+`{ proto; listenPort; dial; }`, where
+`nixnet.meshGateway.peers.<name>.forwards[].proto` is `tcp`/`udp` (default
+`tcp`), `.listenPort` is required, and `.dial` is required.
+
+### `nixnet.netbird` (`modules/netbird-provider.nix`)
+
+| Option | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `nixnet.netbird.enable` | boolean | `false` | Enable the provider; requires `nixnet.enable`. |
+| `nixnet.netbird.managementUrl` | string | required | NetBird management URL. |
+| `nixnet.netbird.setupKeyFile` | path | required | Reusable, non-interactive setup key file. |
+| `nixnet.netbird.hostnameOverride` | null or string | `null` | Peer hostname; defaults to `networking.hostName`. |
+| `nixnet.netbird.peers` | attribute set of peer submodules | `{ }` | Existing `nixnet.peers.<name>` entries to add an overlay transport to. |
+| `nixnet.netbird.reprovision.enable` | boolean | `true` | Enable the drift check and reprovision timer/path units. |
+| `nixnet.netbird.reprovision.checkIntervalSec` | positive integer | `60` | Periodic drift-check interval. |
+| `nixnet.netbird.reprovision.minReprovisionIntervalSec` | positive integer | `300` | Rate limit between `netbird up` attempts. |
+| `nixnet.netbird.reprovision.driftFailureThreshold` | positive integer | `3` | Consecutive drift failures before the reactive trigger fires. |
+| `nixnet.netbird.reprovision.connectTimeoutSec` | positive integer | `30` | Bound for post-enroll status polling. |
+
+`nixnet.netbird.peers.<name>.priority` (integer, required),
+`nixnet.netbird.peers.<name>.staticOverlayAddress` (null or string, default
+`null`), and `nixnet.netbird.peers.<name>.probe.port` (port, default `22`).
+
+### `nixnet.overlay` (`modules/overlay.nix`)
+
+| Option | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `nixnet.overlay.enable` | boolean | `false` | Make this host a NetBird overlay client. |
+| `nixnet.overlay.managementUrl` | string | required | NetBird management URL. |
+| `nixnet.overlay.hostname` | string | required | NetBird peer name to enroll as. |
+| `nixnet.overlay.setupKeyFile` | path | required | Setup key used for headless enrollment. |
+| `nixnet.overlay.advertiseRoutes` | list of strings | `[ ]` | LAN CIDRs this peer routes into the overlay. |
+| `nixnet.overlay.confineExternalRanges` | list of strings | `[ ]` | Untrusted overlay source CIDRs confined away from the LAN. |
+| `nixnet.overlay.confineExternalAllow` | list of strings | `[ ]` | LAN hosts the confined ranges may still reach. |
+| `nixnet.overlay.legacyChains` | list of strings | `[ ]` | iptables `raw` chains to remove on every apply. |
+| `nixnet.overlay.ruleset` | lines, read-only | rendered | The exact nftables text this module loads. |
+| `nixnet.overlay.overlayInterface` | string | `"wt0"` | NetBird tunnel interface name. |
+| `nixnet.overlay.tooling` | list of tool names | `[ "nft" ]` | Inspection tools installed on the host. |
+
+### `nixnet.netbirdGroupReconcile` (`modules/netbird-group-reconcile.nix`)
+
+| Option | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `nixnet.netbirdGroupReconcile.enable` | boolean | `false` | Run the membership reconciler on a timer. |
+| `nixnet.netbirdGroupReconcile.apiUrl` | string | required | NetBird management API base. |
+| `nixnet.netbirdGroupReconcile.tokenFile` | path | `/run/secrets/nixnet-mesh-gateway-apitoken` | API token file. |
+| `nixnet.netbirdGroupReconcile.bands` | list of band submodules | `[ ]` | Octet ranges mapped to live group names. |
+| `nixnet.netbirdGroupReconcile.catchAllGroup` | string | required when `bands` is non-empty | Live group every reconciled peer joins. |
+| `nixnet.netbirdGroupReconcile.excludeFromCatchAll.forBand` | null or string | `null` | One band whose members do not join the catch-all group. |
+| `nixnet.netbirdGroupReconcile.onBootSec` | string | `"5min"` | Delay before the first reconcile. |
+| `nixnet.netbirdGroupReconcile.interval` | string | `"10min"` | Interval between reconciles. |
+
+`nixnet.netbirdGroupReconcile.bands[].min` (integer 0-255, required),
+`.bands[].max` (integer 0-255, required), and `.bands[].name` (string,
+required).
+
+### `nixnet.netbirdAccessModel` (`modules/netbird-access-model.nix`)
+
+| Option | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `nixnet.netbirdAccessModel.enable` | boolean | `false` | Declare the account's access-control shape. |
+| `nixnet.netbirdAccessModel.internalGroup` | string | required | Group meaning "all of our own peers"; must be a key of `groups`. |
+| `nixnet.netbirdAccessModel.groups` | attribute set of group submodules | `{ }` | Declared groups and their intent. |
+| `nixnet.netbirdAccessModel.policies` | attribute set of policy submodules | `{ }` | Declared directional group-to-group grants. |
+| `nixnet.netbirdAccessModel.routes` | attribute set of route submodules | `{ }` | Declared route distribution. |
+| `nixnet.netbirdAccessModel.audit.enable` | boolean | `false` | Run a read-only audit timer against the live account. |
+| `nixnet.netbirdAccessModel.audit.apiUrl` | string | required when audit is enabled | NetBird management API base. |
+| `nixnet.netbirdAccessModel.audit.tokenFile` | path | `/run/secrets/nixnet-mesh-gateway-apitoken` | API token file. |
+| `nixnet.netbirdAccessModel.audit.onBootSec` | string | `"5min"` | Delay before the first audit. |
+| `nixnet.netbirdAccessModel.audit.interval` | string | `"15min"` | Interval between audits. |
+
+`nixnet.netbirdAccessModel.groups.<name>.description` (string, required) and
+`.renamedFrom` (null or string, default `null`).
+`nixnet.netbirdAccessModel.policies.<name>.from` and `.to` (strings, required),
+`.bidirectional` (boolean, default `false`), `.enabled` (boolean, default
+`true`), `.renamedFrom` (null or string, default `null`), `.description`
+(string, default `""`). `nixnet.netbirdAccessModel.routes.<name>.network`
+(string, required), `.distributeTo` (list of strings, required), `.description`
+(string, default `""`).
+
+### `nixnet.qos` (`modules/qos.nix`, NixOS only)
+
+| Option | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `nixnet.qos.enable` | boolean | `false` | Shape the uplink and classify traffic. |
+| `nixnet.qos.engine` | `htb` or `cake` | `htb` | Scheduler: HTB with fq_codel leaves, or CAKE in diffserv8 mode. |
+| `nixnet.qos.uplink` | device name | required | Physical device whose egress is shaped. |
+| `nixnet.qos.rate` | null or positive integer | `null` | Measured sustainable egress rate in Mbit/s. |
+| `nixnet.qos.shaperPercent` | integer 50-100 | `95` | Shaper rate as a percentage of `rate`. |
+| `nixnet.qos.classes` | attribute set of class submodules | `{ }` | Declared traffic classes. |
+| `nixnet.qos.defaultClass` | string | `"app"` | Class of every unclaimed packet. |
+| `nixnet.qos.defaults.enable` | boolean | `true` | Declare the five fleet classes (control, database, drbd, app, bulk). |
+| `nixnet.qos.slices.enable` | boolean | `true` | Create one `nixnet-qos-<class>.slice` per class and classify by cgroup first. |
+| `nixnet.qos.tunnels` | attribute set of tunnel submodules | `{ }` | Tunnel devices to label or shape. |
+| `nixnet.qos.dscp.stamp` | boolean | `true` | Write each class's code point into uplink packets. |
+| `nixnet.qos.dscp.trustIncoming` | boolean | `false` | Leave default-class DSCP untouched instead of resetting it. |
+| `nixnet.qos.rttMs` | integer 1-1000 | `40` | Round-trip time the AQM is tuned for. |
+| `nixnet.qos.memoryLimit` | positive integer | `8` | MiB of packet memory per leaf or CAKE instance. |
+| `nixnet.qos.gsoMaxSize` | null or positive integer | `null` | HTB GSO split size; `null` derives it, `65536` disables it. |
+| `nixnet.qos.leafArgs` | string | `""` | Extra fq_codel arguments for every HTB leaf. |
+| `nixnet.qos.cakeArgs` | string | `""` | Extra CAKE arguments. |
+| `nixnet.qos.table` | string | `"nixnet-qos"` | The nftables table this module owns. |
+| `nixnet.qos.reconcile.enable` | boolean | `true` | Re-apply when the table or a root qdisc is replaced. |
+| `nixnet.qos.reconcile.interval` | string | `"30s"` | Interval between reconcile checks. |
+| `nixnet.qos.rendered` | attribute set, read-only | rendered | The exact nft and tc text the units run. |
+
+`nixnet.qos.classes.<name>.description` (string, default `""`), `.priority`
+(integer 1-8, required, unique), `.share` (integer 1-100, default `5`),
+`.dscp` (integer 0-63 or a code point name, default `"cs0"`), and `.match`
+(list of match rules, default `[ ]`).
+`nixnet.qos.classes.<name>.match[].protocol` (null, `tcp`, `udp`, or `sctp`;
+default `null`), `.ports`, `.dport`, `.sport` (lists of ports or `"from-to"`
+strings; default `[ ]`), `.src` and `.dst` (lists of prefixes; default `[ ]`),
+`.cgroup` (null or string, default `null`), `.mark` (null or 32-bit integer,
+default `null`), and `.markMask` (32-bit integer, default `4294967295`).
+
+`nixnet.qos.tunnels.<device>.rate` (null or positive integer, default `null`:
+label when null, shape when set) and `.vxlanPort` (null or port, default
+`null`).
+
+### `nixnet.wireless` (`modules/wireless.nix`)
+
+| Option | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `nixnet.wireless.enable` | boolean | `false` | Render the declared profiles and radio ranking. |
+| `nixnet.wireless.backend` | `networkmanager` | `"networkmanager"` | Association mechanism; the only value today. |
+| `nixnet.wireless.nmcli` | string | `nmcli` from the NixOS package, else `nmcli` from `PATH` | The `nmcli` the module's scripts call. |
+| `nixnet.wireless.radios` | attribute set of radio submodules | `{ }` | The radios this host has. |
+| `nixnet.wireless.networks` | attribute set of network submodules | `{ }` | The Wi-Fi networks this host may join. |
+| `nixnet.wireless.powerPolicy.onBattery` | `all` or `preferredOnly` | `preferredOnly` | Which radios stay powered on battery. |
+| `nixnet.wireless.powerPolicy.onAc` | `all` or `preferredOnly` | `all` | Which radios stay powered on mains power. |
+| `nixnet.wireless.metricBase` | unsigned integer | `100` | Route metric of a radio with priority 0; every radio gets `metricBase + priority`. |
+| `nixnet.wireless.profileDirectory` | string | `/run/NetworkManager/system-connections` | Where assembled keyfiles land. |
+| `nixnet.wireless.profiles` | attribute set of lines, read-only | rendered | Rendered profile templates, excluding the key. |
+
+`nixnet.wireless.radios.<id>.interface` (string, required), `.kind` (`wifi` or
+`wwan`, required), and `.priority` (integer 0-999, required, unique).
+`nixnet.wireless.networks.<id>.radio` (string, required), `.ssid` (string,
+required), `.security` (`sae`, `wpa-psk`, or `open`; default `sae`),
+`.secretFile` (string runtime path, default `""`), `.autoconnect` (boolean,
+default `true`), and `.priority` (integer 0-999, default `0`).
+
+### `nixnet.wireguard` (`modules/wireguard.nix`)
+
+| Option | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `nixnet.wireguard.enable` | boolean | `false` | Bring up the private transit. |
+| `nixnet.wireguard.interface` | interface name | `"wg-nixnet"` | WireGuard interface owned by nixnet. |
+| `nixnet.wireguard.addresses` | list of strings | `[ ]` | Private IPv4/IPv6 interface addresses. |
+| `nixnet.wireguard.privateKeyFile` | string | required | Runtime file containing the private key. |
+| `nixnet.wireguard.secretUnits` | list of strings | `[ ]` | Units that must provision key files before the tunnel starts. |
+| `nixnet.wireguard.listenPort` | null or port | `null` | UDP listen port; null leaves the peer outbound-only. |
+| `nixnet.wireguard.mtu` | null or integer 576-65535 | `null` | Interface MTU; null lets `wg-quick` choose. |
+| `nixnet.wireguard.peers` | attribute set of peer submodules | `{ }` | Named WireGuard peers. |
+| `nixnet.wireguard.openFirewall` | boolean | `false` | Open `listenPort` in `nixnet.firewall`. |
+| `nixnet.wireguard.forwarding.enable` | boolean | `false` | Enable forwarding only between this tunnel's authenticated peers (NixOS only). |
+
+`nixnet.wireguard.peers.<name>.publicKey` (string matching a WireGuard key,
+required), `.presharedKeyFile` (null or string, default `null`), `.endpoint`
+(null or string, default `null`), `.persistentKeepalive` (null or integer
+1-65535, default `null`), and `.allowedIPs` (list of strings, required and
+non-empty).
+
+### `nixnet.yggdrasilNg` (`modules/yggdrasil-ng.nix`)
+
+| Option | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `nixnet.yggdrasilNg.enable` | boolean | `false` | Run a node of a closed Yggdrasil-ng mesh. |
+| `nixnet.yggdrasilNg.package` | package | `pkgs.yggdrasil-ng`, else an error | The patched Yggdrasil-ng package. |
+| `nixnet.yggdrasilNg.interface` | string | `"ygg"` | TUN interface name. |
+| `nixnet.yggdrasilNg.mtu` | integer 1280-65535 | `65535` | TUN MTU. |
+| `nixnet.yggdrasilNg.listen` | list of strings | `[ ]` | Peer listener URIs; each TCP port is opened on the firewall. |
+| `nixnet.yggdrasilNg.peers` | list of strings | `[ ]` | Static peers to dial. |
+| `nixnet.yggdrasilNg.allowedPublicKeys` | list of strings | `[ ]` | Public keys allowed to peer. |
+| `nixnet.yggdrasilNg.groupPassword` | null or string | `null` | Optional shared session password (stored in the Nix store if set). |
+| `nixnet.yggdrasilNg.notsentLowat` | unsigned integer | `16384` | `TCP_NOTSENT_LOWAT` on peer sockets; `0` disables it. |
+| `nixnet.yggdrasilNg.tcpCongestion` | null or string | `null` | Congestion control for peer sockets. |
+| `nixnet.yggdrasilNg.cpuWeight` | integer 1-10000 | `10000` | systemd `CPUWeight` of the node unit. |
+| `nixnet.yggdrasilNg.expectedPublicKey` | null or string | `null` | Declared public key; a change restarts the unit and a mismatch warns at start. |
+| `nixnet.yggdrasilNg.keyAtLeast` | integer 0-65535 | `0` | Lower bound of the first 16 key bits at generation time. |
+| `nixnet.yggdrasilNg.keyBelow` | integer 1-65536 | `65536` | Exclusive upper bound of the first 16 key bits at generation time. |
+| `nixnet.yggdrasilNg.stateDir` | path | `/var/lib/yggdrasil-ng` | Root-only identity and public-key directory. |
+| `nixnet.yggdrasilNg.ckr.enable` | boolean | `false` | Enable crypto-key routing of IPv4/IPv6 networks. |
+| `nixnet.yggdrasilNg.ckr.addresses` | list of strings | `[ ]` | Extra TUN addresses for CKR traffic. |
+| `nixnet.yggdrasilNg.ckr.remoteSubnets` | attribute set of string lists | `{ }` | Remote networks keyed by peer public key. |
+| `nixnet.yggdrasilNg.ckr.installSystemRoutes` | boolean | `true` | Install remote-subnet routes in the system table. |
+| `nixnet.yggdrasilNg.failover.enable` | boolean | `false` | Enable cygg gateway failover for routed networks. |
+| `nixnet.yggdrasilNg.failover.package` | package | `pkgs.cygg`, else an error | The cygg package. |
+| `nixnet.yggdrasilNg.failover.sites` | attribute set of site submodules | `{ }` | Sites, their gateways, and their subnets. |
+| `nixnet.yggdrasilNg.failover.intervalSecs` | positive integer | `2` | Seconds between probe rounds. |
+| `nixnet.yggdrasilNg.failover.failures` | positive integer | `3` | Missed rounds before another gateway is chosen. |
+| `nixnet.yggdrasilNg.failover.holdSecs` | unsigned integer | `30` | Minimum seconds between switches. |
+| `nixnet.yggdrasilNg.failover.startupGraceSecs` | unsigned integer | `10` | Seconds after agent start in which nothing is judged. |
+| `nixnet.yggdrasilNg.failover.returnToPreferred` | boolean | `false` | Return to the first gateway of a site when it answers again. |
+| `nixnet.yggdrasilNg.routeMtu` | attribute set of integers 1280-65535 | `{ }` | Per-peer route MTU; MSS follows as MTU minus 60. |
+| `nixnet.yggdrasilNg.ingestForward.enable` | boolean | `false` | Run a socket-proxyd forwarder on the node address into the mesh. |
+| `nixnet.yggdrasilNg.ingestForward.address` | string | `""` | The one concrete address the forwarder binds. |
+| `nixnet.yggdrasilNg.ingestForward.port` | port | `4318` | Listen and target port. |
+| `nixnet.yggdrasilNg.ingestForward.target` | string | `""` | Mesh address the connections are forwarded to. |
+| `nixnet.yggdrasilNg.ingestForward.allowFrom` | list of strings | `[ ]` | IPv4 source ranges admitted to the forwarder. |
+| `nixnet.yggdrasilNg.ingestForward.fallback.port` | null or port | `null` | Listen port of a second forwarder to a fallback target. |
+| `nixnet.yggdrasilNg.ingestForward.fallback.target` | string | `""` | Mesh address of the fallback receiver. |
+| `nixnet.yggdrasilNg.ingestForward.fallback.targetPort` | port | `4318` | Port of the fallback receiver. |
+| `nixnet.yggdrasilNg.access` | list of access submodules | `[ ]` | Inbound allows on the mesh interface; everything else is dropped. |
+| `nixnet.yggdrasilNg.rendered` | attribute set, read-only (internal) | rendered | Plain-data rendering consumed by the checks. |
+
+`nixnet.yggdrasilNg.failover.sites.<name>.subnets` (list of strings,
+required), `.pathProbe` (null or string, default `null`), and `.gateways`
+(list, required) of `{ name; key; probe; }`, where `.gateways[].name` and
+`.gateways[].key` are required and `.gateways[].probe` defaults to `null`.
+`nixnet.yggdrasilNg.access[].from` (list of strings, required), `.protocol`
+(`tcp` or `udp`, default `tcp`), `.ports` (list of ports, required), and
+`.comment` (string, default `""`).
+
+### `lib.svcProxyConfig`
+
+`inputs.nixnet.lib.svcProxyConfig` is a pure function, not a module. It takes:
+
+| Argument | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `lib` | nixpkgs library | required | The library used to build the output. |
+| `services` | attribute set | required | Service registry keyed by name. |
+| `machines` | attribute set | `{ }` | Extra `hosts` entries, each `{ lan = "host-or-ip"; }`. |
+| `zone` | string | required | Domain the proxy and DNS answer for. |
+| `proxyClusterIP` | string | required | ClusterIP the in-cluster nginx listens on. |
+| `l4ClusterIpPrefix` | string | required | Prefix used to derive direct L4 ClusterIPs. |
+| `upstreamForward` | list of strings | two public resolvers | DNS forwarders for names outside the registry. |
+
+Service fields: `backend` (host:port), `public`, `nb`, `internal`, `l4`, `httpUi`
+(booleans), and `slot` (integer used as the L4 ClusterIP offset). The function
+returns `nginxConf`, `corednsConfig`, `httpNames`, and `l4Names`. HTTP membership
+is explicit on any of `internal`, `public`, or `nb`; an L4 service without
+`httpUi` resolves directly to its own ClusterIP.
+
+## Non-NixOS hosts (`system-manager`)
+
+Import `systemManagerModules.core` on a non-NixOS Linux host managed by
+[`numtide/system-manager`](https://github.com/numtide/system-manager):
 
 ```nix
 {
-  inputs.nixnet.url = "github:corbet-nix/nixnet-corbet-ch";
+  inputs.nixnet.url = "git+https://git.corbet.ch/corbet-nix/nixnet-corbet-ch.git?allRefs=1";
 }
-imports = [ inputs.nixnet.systemManagerModules.core ];
-nixnet.enable = true;
-# ... same options as above
+{ inputs, ... }:
+{
+  imports = [ inputs.nixnet.systemManagerModules.core ];
+  nixnet.enable = true;
+}
 ```
 
-nixnet only ever touches `environment.etc`, `systemd.services`/`timers`/
-`path` units, and a rendered JSON config — none of the primitives
-`system-manager` categorically can't reach (no `boot.kernel.sysctl`, no
-kernel command-line parameters). `modules/core.nix` sets
-`environment.etc.hosts.replaceExisting = true` itself on the
-`system-manager` backend (real NixOS has no such option — it always
-reconciles `/etc` from scratch on activation instead), so a target whose
-`/etc/hosts` already exists as a real, hand-edited file is adopted
-correctly with no action needed from a consumer.
+The core module only uses `environment.etc`, `systemd.services`/`timers`/`path`
+units, and a rendered JSON config. On this backend it sets
+`environment.etc.hosts.replaceExisting = true` and seeds the hosts file through
+a oneshot unit and a `system-manager.preActivationAssertions` hook, because
+`system-manager` resolves `/etc` symlinks before systemd services start.
 
-### Native packages on system-manager hosts
-
-`systemManagerModules.backend` is a separate, opt-in package catalogue for
-hosts whose native distribution owns network services. It publishes the
-official-repository and AUR names as `nixnet.backend.archPackages` and
-`nixnet.backend.aurPackages`; it never installs packages or writes a second
-service unit. Wire those lists to the host's package reconciler, then select
-only mechanisms the host actually owns:
+`systemManagerModules.backend` publishes native package names for a foreign
+distribution's own package reconciler:
 
 ```nix
 { config, ... }:
@@ -989,116 +605,113 @@ only mechanisms the host actually owns:
 }
 ```
 
-The base `bluez` selection includes `bluez` and `bluez-utils`. `bluez.obex`
-and `bluez.hid2hci` are independent opt-ins for OBEX transfers and Bluetooth
-HID adapter conversion. The NixOS overlay and ingress modules already own
-their respective NixOS package/service paths; they do not use this native
-package output.
+`nixnet.wireless` checks `nixnet.backend.networkManager`/`.modemManager` on this
+backend and `networking.networkmanager`/`networking.modemmanager` on NixOS.
 
-`nixnet.backend.networkManager` and `.modemManager` are also what
-`nixnet.wireless` checks for on this backend: declaring radios without the
-mechanism that drives them is an eval error rather than a host that writes
-correct profiles for a daemon nobody installed. On NixOS the equivalent is
-`networking.networkmanager.enable` (which turns ModemManager on by
-default), and either answer satisfies it.
+The following modules are exported for NixOS only: `netbird-provider`, `bpftune`,
+`qos`, `overlay`, `mesh-gateway`, `netbird-group-reconcile`,
+`netbird-access-model`, `ingress`, and `yggdrasil-ng`. `wireguard`, `wireless`,
+`cloudflared-provider`, and `backend` are exported for both planes.
 
 ## Security
 
-`nixnetd` runs as a dedicated `nixnetd` system user — never `root`, and
-deliberately **not** `DynamicUser`: the daemon has to own the hosts file
-it atomically renames over, and a per-boot-random dynamic UID owns
-neither that file nor its directory, so every publish fails with `EPERM`
-(POSIX restricts `rename(2)` over an existing file to its owner, the
-directory's owner, or a privileged process). It runs with
-`NoNewPrivileges`, `ProtectSystem = "strict"`, and
-`RuntimeDirectory`/`StateDirectory` scoped to exactly `/run/nixnet` and
-`/var/lib/nixnet`. It is granted
-`CAP_NET_ADMIN` only if some uplink has `publish.routeMetric = true`
-(the common case), and `CAP_NET_RAW` only if some transport uses
-`probe.method = "icmp"` or `probe.bindToInterface = true`. A peers-only
-install using TCP/HTTP probes gets **no** elevated capabilities at all.
+`nixnetd` runs as a dedicated `nixnetd` system user, not as a `DynamicUser`,
+because it must own the hosts file it atomically renames over. It runs with
+`NoNewPrivileges`, `ProtectSystem = "strict"`, and `RuntimeDirectory`/
+`StateDirectory` scoped to `/run/nixnet` and `nixnet.daemon.stateDir`. It is
+granted `CAP_NET_ADMIN` only when some uplink has `publish.routeMetric = true`,
+and `CAP_NET_RAW` only when some transport uses `icmp` or `bindToInterface`. A
+peers-only install using TCP/HTTP probes gets no elevated capabilities.
 
-`nixnet-netbird-reprovision.service` runs as root (required to drive
-`netbird up`/`down` and read the setup-key secret) but is a narrowly
-scoped, rate-limited, `flock`-guarded oneshot — never a resident
-privileged process.
+`nixnet-netbird-reprovision.service` runs as root, because it drives
+`netbird up`/`down` and reads the setup-key secret, but it is a rate-limited,
+`flock`-guarded oneshot rather than a resident privileged process.
+
+Wireless keys are never rendered into the Nix store: `secretFile` is a runtime
+path whose first line is appended to a root-owned, mode-0600 profile at
+activation. A path under `/nix/store` is an evaluation error.
 
 ## Building from source
 
-The daemon (`nixnetd`, `nixnetctl`) is a real, working Rust implementation, and its code lives in its own repository,
-[cnwk](https://forge.corbet.ch/corbet-libre/cnwk) (a single crate with two `[[bin]]` targets over a shared library; the crate and binary names
-are unchanged). This repository declares how it is configured and run and takes cnwk as the flake input `cnwk`.
+The daemon code lives in the separate `cnwk` repository and is consumed here as
+the `cnwk` flake input (its `package.nix`). Build it through this flake:
 
+```sh
+nix build .#nixnet
 ```
-nix build .#nixnet      # the daemon, built from the cnwk input (runs its whole test suite in the derivation)
+
+`packages.yggdrasil-ng` and `packages.yggdrasil-ng-static` are built from
+`pkgs/yggdrasil-ng/package.nix` in this repository.
+
+## Checks and tests
+
+`checks.<system>` contains two kinds of output.
+
+- `eval-checks` evaluates real NixOS configurations (through nixpkgs'
+  `eval-config.nix`) and asserts on rendered values: core service and path
+  handling, mesh-gateway units, overlay rules and assertions, access-model
+  assertions, ingress rules, source invariants, firewall rendering (DHCP
+  accepts in both directions, derived confinement, table collisions, refusals),
+  QoS rendering, and Yggdrasil-ng rendering. It fails if any individual check
+  fails.
+- `behaviour-coverage` links the behaviour ids declared in `BEHAVIORS.md` to the
+  ids the VM tests claim, and fails on an unaccounted id, a stale waiver, or a
+  check naming an undeclared id.
+- `vm-<slug>` runs the VM tests, each also exposed under the behaviour ids it
+  proves (for example `checks.<system>.FW-4`). The slugs are
+  `dhcp-addressing`, `firewall-apply-failure`, `firewall-autorevert`,
+  `firewall-foreign-table`, `firewall-reconcile`, `hosts-single-writer`,
+  `lastknowngood-staleness`, `qos-cake-latency`, `qos-encap-facts`,
+  `qos-forwarded-encap`, `qos-htb-latency`, `qos-refusals`, `qos-tunnel`,
+  `wireguard-transit`, `wireless-association`, `wireless-backend-boundary`,
+  `wireless-declaration`, `wireless-outranks-modem`, `wireless-power-policy`,
+  `wireless-secret-handling`, `yggdrasil-mesh`, `yggdrasil-ckr`,
+  `yggdrasil-ckr-failover`, `yggdrasil-ckr-source-binding`,
+  `yggdrasil-ckr-mixed-role`, and `yggdrasil-ckr-autofailover`.
+
+The VM tests boot real kernels and assert on kernel and unit state, including
+reachability from a second node. They need `/dev/kvm` to run quickly; without
+it QEMU falls back to emulation.
+
+Run the suite with any of:
+
+```sh
+nix flake check
+nix build .#checks.x86_64-linux.eval-checks
+nix build .#checks.x86_64-linux.behaviour-coverage
+nix build .#checks.x86_64-linux.vm-firewall-reconcile
 ```
 
-To work on the daemon itself, clone cnwk and use `cargo build --release` / `cargo test` there. The build uses `rustPlatform.buildRustPackage`'s
-`cargoLock.lockFile` against cnwk's committed `Cargo.lock`, so it works fully offline.
+The firewall render checks can also be evaluated directly:
 
-## Status
+```sh
+nix-instantiate --eval --strict experiments/render-check.nix -A ok
+```
 
-**Running in production**, across several hosts and both backends (NixOS
-and `system-manager`). The engine, both publish backends, and the netbird
-reference provider are complete implementations rather than stubs, and
-the networking-ownership modules above manage a real overlay, a real
-mesh gateway and real public ingress day to day.
+CI selects and runs these checks through the ccid runner described in
+`.ci/README.md`; the Rust unit tests for the daemon itself run in `cnwk`.
 
-That deployment is also where the sharpest bugs have come from — the ones
-no amount of eval-time checking finds, because they are facts about a
-running kernel and a running systemd rather than about what Nix evaluates
-to. Four, so far: the daemon's own process identity versus the hosts
-file it must rename over; a secret-unseal that raced the mount holding
-its key and hard-failed the mesh gateway until a human intervened; a
-restart publishing nothing at all, because publishing was wired only to
-*winner changes* and a settled fleet has none; and the uplink half of
-that same defect, where the route publisher had never once run on any
-host — a single-uplink host has no winner change, so a declared metric
-sat next to a live route the daemon had never touched. Each landed with
-a regression check — a unit test or an eval-time assertion — next to the
-fix.
+## Relationship to sibling repositories
 
-Calibrate accordingly before adopting:
+Flake inputs from the `nix*` family:
 
-- Values marked ◐ above are **reasoned, not measured**.
-  `experiments/README.md` is the open ledger of exactly which ones still
-  need real numbers behind them.
-- The **peer/`/etc/hosts` half is far better exercised than the
-  uplink/route-metric half**, which has had comparatively little real
-  exposure. Treat uplink failover as the less-proven surface.
-- Places where the code fills a gap the option surface didn't pin down
-  are documented explicitly in
-  [`docs/providers.md`](docs/providers.md#documented-deviations-and-judgment-calls)
-  rather than left implicit.
+- `cnwk` — the daemon source (`nixnetd`/`nixnetctl`); this repository supplies
+  its configuration and systemd units.
+- `cygg` — the gateway failover agent used by
+  `nixnet.yggdrasilNg.failover`.
 
-## Non-goals (v1)
+No sibling `nix*` repository lists this repository as a flake input. Consumers
+import it directly through its `nixosModules`, `systemManagerModules`,
+`packages`, and `lib` outputs.
 
-- Sub-second failover latency (bounded by `probe.intervalMs`, default 3s).
-- Full ownership of the kernel routing table for uplinks (metric
-  reprioritization of existing routes only).
-- Any DNS-protocol behavior — nixnet never listens on a network port for
-  peer publishing.
-- Automatic server-side pruning of stale duplicate NetBird peers after a
-  full local-identity reprovision (a full state wipe forces a *new*
-  WireGuard identity; the reprovisioned peer re-registers as "same name,
-  new key," and a stale duplicate may need manual server-side pruning).
-
-## Related projects
-
-nixnet is one of several small, independently-usable open-source projects
-sharing a common design system:
-[nixram](https://github.com/corbet-nix/nixram-corbet-ch) (RAM-pressure
-tuning by declared level),
-[nixarch](https://github.com/corbet-nix/nixarch-corbet-ch) (declarative
-Arch/CachyOS), [nixvps](https://github.com/corbet-nix/nixvps-corbet-ch)
-(tiny sub-1GB NixOS VPS profiles),
-[nixremote](https://github.com/corbet-nix/nixremote-corbet-ch)
-(cross-machine native Wayland app forwarding), and
-[nixsh](https://github.com/corbet-nix/nixsh-corbet-ch) (the
-safe-adoption pattern for declarative shell config, across fish, bash and zsh). nixnet's own
-niche is purely transport failover — usable alongside any of them, or
-standalone.
+Other independent projects in the same family include
+[nixram](https://git.corbet.ch/corbet-nix/nixram-corbet-ch),
+[nixarch](https://git.corbet.ch/corbet-nix/nixarch-corbet-ch),
+[nixvps](https://git.corbet.ch/corbet-nix/nixvps-corbet-ch),
+[nixremote](https://git.corbet.ch/corbet-nix/nixremote-corbet-ch), and
+[nixsh](https://git.corbet.ch/corbet-nix/nixsh-corbet-ch). They can be used
+alongside nixnet or independently.
 
 ## Licence
 
-Outbound licence is `MIT OR Apache-2.0`. See `LICENSE-MIT` and `LICENSE-APACHE`; every source file carries `SPDX-License-Identifier: MIT OR Apache-2.0`., and `Cargo.toml` declares `license = "MIT OR Apache-2.0"`.
+Outbound licence is `MIT OR Apache-2.0`. See `LICENSE-MIT` and `LICENSE-APACHE`; every source file carries `SPDX-License-Identifier: MIT OR Apache-2.0`.
