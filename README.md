@@ -712,13 +712,6 @@ Other independent projects in the same family include
 [nixsh](https://git.corbet.ch/corbet-nix/nixsh-corbet-ch). They can be used
 alongside nixnet or independently.
 
-## Design direction
-
-Design decisions for the system this repository is part of.
-
-- Predictable administrative traffic uses the mesh; scaling traffic uses the relay, with a mesh fallback.
-- Routes are fully declared in systemd-networkd.
-
 ## Licence
 
 Outbound licence is `MIT OR Apache-2.0`. See `LICENSE-MIT` and `LICENSE-APACHE`; every source file carries `SPDX-License-Identifier: MIT OR Apache-2.0`.
