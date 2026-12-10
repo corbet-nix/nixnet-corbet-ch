@@ -785,7 +785,7 @@ in
       };
       hostsFile = mkOption {
         type = types.path;
-        # NOT "${cfg.daemon.stateDir}/hosts" -- found 2026-07-25 in production (now historical:
+        # NOT "${cfg.daemon.stateDir}/hosts" -- found in production (now historical:
         # nixnetd no longer runs with DynamicUser=true, see systemd.services.nixnetd below, so the
         # relocation this originally sidestepped can't happen anymore either). At the time,
         # DynamicUser=true made systemd relocate StateDirectory to /var/lib/private/nixnet (a
@@ -1048,7 +1048,7 @@ in
 
           serviceConfig = {
             ExecStart = "${cfg.package}/bin/nixnetd -config /etc/nixnet/config.json";
-            # NOT DynamicUser=true. Found live in production 2026-08-01: the
+            # NOT DynamicUser=true. Found live in production: the
             # boot-time seed script (seedHostsScript above) runs as root and
             # creates hostsFile before nixnetd's first tick, every single boot.
             # A DynamicUser's UID is freshly allocated per boot and owns
@@ -1064,7 +1064,7 @@ in
             # specifically to STOP a non-owner from doing exactly the rename
             # nixnetd needed to do. The daemon had never once successfully
             # published a winner since hostsFile was moved outside
-            # StateDirectory (2026-07-25); only the boot-time seed's own
+            # StateDirectory; only the boot-time seed's own
             # content (or nothing) was ever visible in /etc/hosts. A fixed
             # user closes this for good: nixnetd owns the file and directory
             # outright (chowned by the seed script, see above), so the rename

@@ -164,7 +164,7 @@ loads that rejected generation again until an explicit confirm or a changed depl
 Why: both halves are the same production failure, found twice because the first fix was too narrow. Arming
 every boot meant the timer fired on every headless boot, nobody typed the confirmation, and the revert — with
 no prior table to restore — deleted the firewall outright. Narrowing to "arm only on a CHANGE" left the hole
-open, because a host's FIRST ruleset is by definition a change: on 2026-08-04 that put a public host, the
+open, because a host's FIRST ruleset is by definition a change: that once left a public host, the
 overlay control plane, on the open internet with no packet filter, unit green. A revert whose restore file
 says only `add table; delete table` is not a recovery from a bad ruleset — it is a worse outcome than the
 ruleset, and a firewall that is merely WRONG beats one that is ABSENT.
@@ -444,8 +444,8 @@ one renew away from a fight nixnet loses.
 
 Not by overwriting it either. IPv4 identifies a route by prefix, TOS, table and metric, not by device, so
 promoting the winner with `replace default ... metric <base>` while the loser still sits on `<base>` REPLACES the
-loser's route: the loser is left with none until its DHCP client or NetworkManager restores one (Elitebook,
-2026-11-16: 40 s without a Wi-Fi default, its probe red, no standby). A transport whose route sits on the target
+loser's route: the loser is left with none until its DHCP client or NetworkManager restores one (a laptop:
+40 s without a Wi-Fi default, its probe red, no standby). A transport whose route sits on the target
 metric of a transport ranked above it is therefore parked first on a metric of its own (target + 1 000 000), added
 before the old one is deleted, and moved to its target on its own turn. Proved against a real kernel in a network
 namespace: the single `replace` left two routes on the winner's device, the parked swap one per device.
@@ -497,7 +497,7 @@ it is the incumbent: a transport ranked below it is not elected while the carrie
 of this boot and is still earning up (at most its up threshold). A restart inside one boot restores liveness as
 before.
 
-Why: observed 2026-11-10 on a laptop's first NFS mount of the boot. Both transports of `server` came back as up,
+Why: observed on a laptop's first NFS mount of the boot. Both transports of `server` came back as up,
 with two failures each from the shutdown; the first probes (no Wi-Fi lease yet) took both down, the winner moved
 onto the overlay on the way, and `lastKnownGood` kept the overlay address. `network-online` was reached 0.3 s
 later, the mount resolved the overlay and waited its whole timeout for a tunnel that came up 12 s after the LAN
@@ -506,7 +506,7 @@ had recovered. "Up" and "two failures so far" are claims about a network that en
 Not: the published address is not liveness. It is evidence with its own confirmation time and bound, and the
 boot seed already publishes it before the daemon starts; dropping it would turn a correct seed into a resolver
 miss. One missed probe does not withdraw it: "failed in this boot" means down through its own threshold. The
-incumbent hold exists because cadence is not preference: on srv a 3 s overlay leg earned up before a 10 s LAN leg
+incumbent hold exists because cadence is not preference: a 3 s overlay leg once earned up before a 10 s LAN leg
 and was published for 12 s on the first start of this rule.
 
 ### TF-8 — one tick is decided once, and never fails over onto a failing transport
@@ -771,6 +771,6 @@ Not: a gateway whose daemon and mesh link are up but whose forwarding is broken 
 ### YGG-7 — a node can be gateway, holder of its own mesh address and client of another gateway at once
 **GIVEN** two nodes that each are the gateway of a network behind them, hold their own routed /32 address on the mesh interface and route the other's network and address under the other's key, plus a pure client with its own address, **THEN** every direction is reachable with the real source addresses (client to either network, network to network through both gateways, node address to node address, a service bound to a node's own address), a packet with a source that is not listed under the sender's key is not forwarded (also by a node acting as client), a restart of one node's daemon recovers by itself without touching the others, and a covering range and a more specific address under different keys coexist with the longest prefix winning.
 
-Why: srv and the Frankfurt nodes are exactly these three roles at once; the machines keep their addresses and ports when they move onto the mesh.
+Why: a home server and a remote site's nodes are exactly these three roles at once; the machines keep their addresses and ports when they move onto the mesh.
 
 Not: this is not failover (YGG-4, YGG-6), and the recovery time is printed, not bounded by a promise.

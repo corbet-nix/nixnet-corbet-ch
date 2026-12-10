@@ -1,5 +1,5 @@
---- a/crates/yggdrasil/src/links.rs	2026-11-23 04:21:49.432459205 +0100
-+++ b/crates/yggdrasil/src/links.rs	2026-11-23 04:21:49.448447271 +0100
+--- a/crates/yggdrasil/src/links.rs
++++ b/crates/yggdrasil/src/links.rs
 @@ -773,6 +773,7 @@
                                  };
  

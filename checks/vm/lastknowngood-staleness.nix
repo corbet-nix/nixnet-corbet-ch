@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # checks/vm/lastknowngood-staleness.nix — STALE-2.
 #
-# Unbounded `lastKnownGood` is not a trade-off, it is a leak. One peer on this
-# estate has been published continuously since 2026-07-24 across roughly 48,000
+# Unbounded `lastKnownGood` is not a trade-off, it is a leak. One peer in a
+# deployed mesh has been published continuously across roughly 48,000
 # consecutive probe failures: degraded in status.json, and resolving perfectly
 # for anyone who just asks the resolver, which is everyone. Restore-at-start
 # has no age check either, which is how it survived every restart that might

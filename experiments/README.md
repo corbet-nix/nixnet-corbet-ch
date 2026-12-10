@@ -179,14 +179,14 @@ overlay could run on every host, small boxes and embedded devices included.
 Can one replace NetBird everywhere, or only on small boxes (a hybrid), and
 which?
 
-**Known so far (2026-11-23):**
+**Known so far:**
 
 - *RAM:* yggstack (Yggdrasil, userspace, no TUN) measured 15 MiB idle and
   25-33 MiB under the same load where NetBird reached 115 MiB. On a server
   with TUN the gap is small: yggdrasil-go 35 MiB against NetBird 50 MiB.
   wireproxy (wireguard-go + gVisor netstack) grows from 12 to about 80 MiB
   under load; onetun was killed under load (likely unbounded buffering).
-- *Data path (measured 2026-11-23, two nodes in one datacenter, one run each):* the raw link
+- *Data path (measured, two nodes in one datacenter, one run each):* the raw link
   carries 3.92 / 4.24 Gbit/s (1 / 4 streams). NetBird reaches 1.19 / 1.43, and plain kernel
   WireGuard the same (1.02 / 1.34 at MTU 1420, 1.36 / 1.30 at MTU 1280), so the ceiling is
   WireGuard's cost on these nodes, not NetBird's configuration. yggdrasil-go over TCP: 1.20 / 1.56;
@@ -232,7 +232,7 @@ which?
   shapes. The blocker is framing: ng expects newline-terminated requests, and yggdrasilctl/jumper
   send bare JSON. With a newline-appending shim the jumper connects. The fix is about 10 lines in ng.
   Only TCP bridges (no QUIC in ng); untested through a real NAT.
-- *TUN-less Yggdrasil-ng:* upstream PR #43 (opened 2026-11-03, "library mode": smoltcp userspace
+- *TUN-less Yggdrasil-ng:* upstream PR #43 ("library mode": smoltcp userspace
   stack, SOCKS5, forwarding, no TUN, no root) is open and unmerged.
 
 - *Round 3, the latency tail:* it is CPU scheduling under load, not queueing. Yggdrasil-ng stock
@@ -258,22 +258,22 @@ which?
   unlimited) holds seconds of data at uplink speed, so the inner flows never see a drop. The
   `TCP_NOTSENT_LOWAT` patch targets exactly that; on the fast link it drained in milliseconds and
   showed no effect. Under test on the slow links.
-- *Failover between two paths to one node (2026-11-23, production mesh, first evidence for the exit criterion on
-  failover):* srv reaches the observability relay directly through the provider's HTTPS front (a WebSocket peer link, path B) and,
-  in the tree, over a Frankfurt hub (path A). With the front blocked on srv for a few seconds (TCP reset on port 443, a
+- *Failover between two paths to one node (production mesh, first evidence for the exit criterion on
+  failover):* a home server reaches the observability relay directly through the provider's HTTPS front (a WebSocket peer link, path B) and,
+  in the tree, over a hub at a remote site (path A). With the front blocked on the home server for a few seconds (TCP reset on port 443, a
   tagged test rule, removed afterwards), the link was reported down at once, the relay was unreachable for 10.6 s, then
   reachable over A (20 pings: 105 ms average, 47 ms minimum, 299 ms maximum; B before: 129 ms average). After the rule was removed the
   front link carried traffic again 16.2 s later. Only ping reachability was measured: no TCP flow was running, so the effect on a
   long-lived flow is not measured. (The home line was loaded and jittery during the run.)
-- *Redial backoff and start order (2026-11-24, production mesh):* the default maximum wait between two dials of a peer that
+- *Redial backoff and start order (production mesh):* the default maximum wait between two dials of a peer that
   is down is 4096 s (68 min); the waits double from 2 s. Eight rootless box accounts that started before the hubs allowed their keys sat in
   that backoff until their units were restarted by hand. Decision: `?maxbackoff=30s` on every peer URI of the mesh (generated from one registry
   value, with a test that every URI carries it; the cost is one dial every 30 s while a peer is down), and the rollout order (key in the
   registry, hubs allow it, then the box is rolled out for good) asserted by the playbook from the registry. The quick retry of 100 ms
   applies only to a link that dropped while its peer stayed up. A reset of the relay's three hub links after 805-980 s was the hubs' own
   staggered deploy restarts (down 2-12 s), not a fault.
-- *The tree root must be a hub (2026-11-24):* the root of Yggdrasil's spanning tree is the node with the lowest public key. When eight
-  box accounts joined, one of them (key 0462…) became the root. Decision: the three hubs get mined keys (first 16 bits below 0x0010, a few thousand
+- *The tree root must be a hub:* the root of Yggdrasil's spanning tree is the node with the lowest public key. When eight
+  box accounts joined, one of them became the root. Decision: the three hubs get mined keys (first 16 bits below 0x0010, a few thousand
   generations, seconds), every other node's key is generated at or above 0x0100 (module options `keyAtLeast`/`keyBelow`, applied when the key is
   generated, a warning at start for an existing key outside the range; the box role does the same; a registry test enforces both). Rolled in two
   phases (two hubs, then the third) so that no pin was left without a reachable hub. Traps: ng bans an address for 900 s after three failed

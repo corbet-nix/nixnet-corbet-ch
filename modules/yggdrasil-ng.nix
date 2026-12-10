@@ -356,7 +356,7 @@ in
       target = lib.mkOption {
         type = lib.types.str;
         default = "";
-        example = "200:f5c9:c24f:27d5:49a:950:2270:1415";
+        example = "2001:db8:aaaa:bbbb:cccc:dddd:eeee:ffff";
         description = "Mesh address (IPv6, without brackets) the connections are forwarded to.";
       };
       allowFrom = lib.mkOption {
@@ -375,7 +375,7 @@ in
         target = lib.mkOption {
           type = lib.types.str;
           default = "";
-          example = "200:1111:2222:3333:4444:5555:6666:7777";
+          example = "2001:db8:1111:2222:3333:4444:5555:6666";
           description = "Mesh address (IPv6, without brackets) of the fallback receiver.";
         };
         targetPort = lib.mkOption {

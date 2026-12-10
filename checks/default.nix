@@ -185,7 +185,7 @@ let
   ];
 
   # ---------------------------------------------------------------------
-  # mesh-gateway: the 2026-08-03 overlay outage.
+  # mesh-gateway: unit wiring that prevents an overlay outage.
   #
   # A separate evaluation, because mesh-gateway is a standalone module
   # with its own required options and none of core.nix's fixture above
@@ -965,7 +965,7 @@ let
         };
         access = [
           {
-            from = [ "200:1111:2222:3333:4444:5555:6666:7777" ];
+            from = [ "2001:db8:1111:2222:3333:4444:5555:6666" ];
             ports = [ 4318 ];
           }
         ];
@@ -1078,7 +1078,7 @@ let
       !(yggDeclared ? private_key)
     ) "private_key found in the store config")
     (check "yggdrasil-ng: inbound allows render as source-filtered ip6tables rules, the listener port is opened" (
-      lib.hasInfix "ip6tables -A nixos-fw -i ygg -s 200:1111:2222:3333:4444:5555:6666:7777/128 -p tcp --dport 4318 -j nixos-fw-accept" yggCfg.networking.firewall.extraCommands
+      lib.hasInfix "ip6tables -A nixos-fw -i ygg -s 2001:db8:1111:2222:3333:4444:5555:6666/128 -p tcp --dport 4318 -j nixos-fw-accept" yggCfg.networking.firewall.extraCommands
       && builtins.elem 5351 yggCfg.networking.firewall.allowedTCPPorts
     ) yggCfg.networking.firewall.extraCommands)
     (check "yggdrasil-ng: per-peer route MTU with the matching MSS" (

@@ -15,7 +15,7 @@
 # back to a default management endpoint. See identityHealthCheckBash and
 # driftCheckScript below for the exact drift definition this module checks.
 #
-# REPROVISION ESCALATION ORDER (root-caused 2026-07-25, production peer
+# REPROVISION ESCALATION ORDER (root-caused in a production peer
 # fork): reprovisionScript below tries a PLAIN `netbird up
 # --management-url ...` (no setup key) FIRST. An already-enrolled peer
 # whose local identity (config.json/state.json) is intact but merely
@@ -200,7 +200,7 @@ let
 
   # Shared identity/management-health check, used identically by the
   # exec-probe, drift-check, and reprovision scripts below -- factored out
-  # 2026-07-25 after the same check was found duplicated AND independently
+  # after the same check was found duplicated AND independently
   # buggy in three separate places. Sets $mgmt_url/$mgmt_connected/
   # $mgmt_healthy ("yes"/"no") in the caller's shell; the caller decides
   # what "not healthy" means in its own context (probe failure vs

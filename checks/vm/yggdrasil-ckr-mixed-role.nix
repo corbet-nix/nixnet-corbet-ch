@@ -2,8 +2,8 @@
 # checks/vm/yggdrasil-ckr-mixed-role.nix -- YGG-7.
 #
 # A mesh node that is at the same time (a) the gateway of a network behind it, (b) the holder of its own routed /32 address on the
-# mesh interface and (c) a client of another gateway. Two such nodes (A, B) and a pure client (C): the shape of srv (gateway of the
-# home site, client of the Frankfurt site) and of a Frankfurt node. All tables are per-key unique. Steps: every direction
+# mesh interface and (c) a client of another gateway. Two such nodes (A, B) and a pure client (C): the shape of a home server (gateway of the
+# home site, client of a remote site) and of a node at that remote site. All tables are per-key unique. Steps: every direction
 # reachable with the real source addresses; source binding in the mixed case; a restart of A's daemon recovers alone (the time
 # is printed); a covering range and a more specific address under different keys (the outcome of the daemon is printed, and the
 # test fails with the journal if it refuses). The fixture identities are disposable.
