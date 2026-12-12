@@ -4,24 +4,14 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    # The code of nixnet (nixnetd, nixnetctl) lives in its own repository; this one declares how it is configured and run.
-    cnwk = {
-      url = "git+https://forge.corbet.ch/corbet-libre/cnwk.git";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-    # the gateway failover agent. LOCAL PATH on this branch: replace it by the forge URL once the repository exists
-    cygg = {
-      url = "git+https://forge.corbet.ch/corbet-infra/cygg.git";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
+    # The code of nixnet (nixnetd, nixnetctl) lives in cnwk, the gateway failover agent and our Yggdrasil-ng build in cygg; this repository
+    # declares how they are configured and run. It takes their published releases (pkgs/): nothing is compiled here.
   };
 
   outputs =
     {
       self,
       nixpkgs,
-      cnwk,
-      cygg,
     }:
     let
       lib = nixpkgs.lib;
@@ -30,6 +20,8 @@
         "aarch64-linux"
       ];
       forAllSystems = lib.genAttrs supportedSystems;
+      # the releases hold x86_64 Linux binaries only
+      releaseSystems = lib.genAttrs [ "x86_64-linux" ];
       pkgsFor = system: import nixpkgs { inherit system; };
     in
     {
@@ -41,8 +33,8 @@
       # ---------------------------------------------------------------
       nixosModules.core = {
         imports = [ ./modules/core.nix ];
-        # the daemon's build, from the cnwk input: called with the host's own pkgs (modules/core.nix `nixnet.package` default)
-        _module.args.nixnetPackageFile = cnwk + "/package.nix";
+        # the daemon's release package: called with the host's own pkgs (modules/core.nix `nixnet.package` default)
+        _module.args.nixnetPackageFile = ./pkgs/nixnet/package.nix;
       };
       nixosModules.default = self.nixosModules.core;
       nixosModules.netbird-provider = ./modules/netbird-provider.nix;
@@ -106,7 +98,7 @@
       # ---------------------------------------------------------------
       systemManagerModules.core = {
         imports = [ ./modules/core.nix ];
-        _module.args.nixnetPackageFile = cnwk + "/package.nix";
+        _module.args.nixnetPackageFile = ./pkgs/nixnet/package.nix;
       };
       systemManagerModules.default = self.systemManagerModules.core;
       systemManagerModules.cloudflared-provider = ./modules/cloudflared-provider.nix;
@@ -118,13 +110,14 @@
       # packages; this module writes the profiles and the ranking.
       systemManagerModules.wireless = ./modules/wireless.nix;
 
-      packages = forAllSystems (system: {
-        nixnet = (pkgsFor system).callPackage (cnwk + "/package.nix") { };
+      # The packages are the published releases of cnwk and cygg (static x86_64 Linux binaries), fetched by version and checksum.
+      packages = releaseSystems (system: {
+        nixnet = (pkgsFor system).callPackage ./pkgs/nixnet/package.nix { };
         default = self.packages.${system}.nixnet;
-        # The Yggdrasil-ng mesh router and library-mode proxy (our patched branch);
-        # the static variant (musl) runs on a host with an old glibc and no Nix.
+        # The gateway failover agent.
+        cygg = (pkgsFor system).callPackage ./pkgs/cygg/package.nix { };
+        # The Yggdrasil-ng mesh router and library-mode proxy (our patched build); static, so it also runs on a host with an old glibc and no Nix.
         yggdrasil-ng = (pkgsFor system).callPackage ./pkgs/yggdrasil-ng/package.nix { };
-        yggdrasil-ng-static = (pkgsFor system).pkgsStatic.callPackage ./pkgs/yggdrasil-ng/package.nix { };
       });
 
       # Pure functions, not NixOS modules -- called from a consumer's own
@@ -146,14 +139,14 @@
       # VM tests need /dev/kvm to run in reasonable time; without it qemu
       # falls back to emulation rather than failing, so a CI runner
       # without nested virtualisation makes this output slow, not wrong.
-      checks = forAllSystems (
+      checks = releaseSystems (
         system:
         import ./checks {
           pkgs = pkgsFor system;
           nixpkgs = nixpkgs.outPath;
           nixnetModule = ./modules/core.nix;
-          nixnetPackageFile = cnwk + "/package.nix";
-          cyggPackage = cygg.packages.${system}.default;
+          nixnetPackageFile = ./pkgs/nixnet/package.nix;
+          cyggPackage = self.packages.${system}.cygg;
           meshGatewayModule = ./modules/mesh-gateway.nix;
           overlayModule = ./modules/overlay.nix;
           # The directory, not one path per module: the VM tests declare

@@ -1,8 +1,8 @@
 # nixnet
 
 `nixnet` is a NixOS and `system-manager` module set for declarative network
-management. Its core is a resident daemon (`nixnetd`, built from the `cnwk`
-flake input) that health-checks several candidate transports, ranks them by
+management. Its core is a resident daemon (`nixnetd`, the released binary of
+`cnwk`) that health-checks several candidate transports, ranks them by
 priority, damps winner changes with hysteresis, and publishes one winner:
 remote peers into a managed block of `/etc/hosts`, local uplinks as kernel
 route metrics. Providers such as `netbird-provider` contribute transports into
@@ -16,8 +16,8 @@ a private WireGuard transit, and a closed Yggdrasil-ng mesh.
 
 It is one of the independent `nix*` repositories, each owning one concern
 of a NixOS fleet. `nixnet` covers transport selection and network mechanisms;
-it takes the `cnwk` (daemon source) and `cygg` (gateway failover agent) family
-repositories as flake inputs.
+it takes the published releases of `cnwk` (the daemon) and `cygg` (the gateway
+failover agent and our Yggdrasil-ng build); nothing is compiled here.
 
 ## Flake outputs
 
@@ -41,8 +41,9 @@ repositories as flake inputs.
 | `systemManagerModules.backend` | Native package-name catalogue for foreign distributions. |
 | `systemManagerModules.wireguard` | The WireGuard transit for `system-manager`. |
 | `systemManagerModules.wireless` | The wireless module for `system-manager` (its primary plane). |
-| `packages.nixnet` / `.default` | The `nixnetd` and `nixnetctl` build from `cnwk`. |
-| `packages.yggdrasil-ng` / `.yggdrasil-ng-static` | The patched Yggdrasil-ng package and its static/musl variant. |
+| `packages.nixnet` / `.default` | `nixnetd` and `nixnetctl`, the released binaries of `cnwk`. |
+| `packages.cygg` | The gateway failover agent, the released binary of `cygg`. |
+| `packages.yggdrasil-ng` | The patched Yggdrasil-ng mesh node and library-mode proxy, the released static binaries of `cygg`. |
 | `lib.svcProxyConfig` | A pure function that renders a split-horizon nginx config and CoreDNS zone. |
 | `checks.<system>.*` | Eval-time checks, behaviour coverage, and VM tests. |
 | `formatter.<system>` | `nixfmt-rfc-style`. |
@@ -154,7 +155,7 @@ Providers never contain core logic. They add list entries to the same
 | Option | Type | Default | Purpose |
 | --- | --- | --- | --- |
 | `nixnet.enable` | boolean | `false` | Enable the peer/uplink daemon and its publications. |
-| `nixnet.package` | package | built from the `cnwk` input | The `nixnetd`/`nixnetctl` package; override only to pin or patch. |
+| `nixnet.package` | package | the released `cnwk` binaries (`pkgs/nixnet`) | The `nixnetd`/`nixnetctl` package; override only to pin or patch. |
 | `nixnet.daemon.stateDir` | path | `/var/lib/nixnet` | Persistent daemon state; must live under `/var/lib`. |
 | `nixnet.daemon.runtimeDir` | string | `nixnet` | Runtime directory name under `/run`. |
 | `nixnet.daemon.hostsFile` | path | `/var/lib/nixnet-hosts/hosts` | File holding the live `/etc/hosts` content. |
@@ -631,17 +632,17 @@ Wireless keys are never rendered into the Nix store: `secretFile` is a runtime
 path whose first line is appended to a root-owned, mode-0600 profile at
 activation. A path under `/nix/store` is an evaluation error.
 
-## Building from source
+## The packages
 
-The daemon code lives in the separate `cnwk` repository and is consumed here as
-the `cnwk` flake input (its `package.nix`). Build it through this flake:
+Nothing is compiled in this repository. The daemon code lives in the separate
+`cnwk` repository and our Yggdrasil-ng build and the failover agent in `cygg`;
+each publishes static x86_64 Linux binaries as a release. `pkgs/nixnet`,
+`pkgs/cygg` and `pkgs/yggdrasil-ng` fetch them by version and checksum (change
+`version` and the hashes together to move to a new release):
 
 ```sh
 nix build .#nixnet
 ```
-
-`packages.yggdrasil-ng` and `packages.yggdrasil-ng-static` are built from
-`pkgs/yggdrasil-ng/package.nix` in this repository.
 
 ## Checks and tests
 
@@ -693,12 +694,12 @@ CI selects and runs these checks through the ccid runner described in
 
 ## Relationship to sibling repositories
 
-Flake inputs from the `nix*` family:
+Releases this repository takes:
 
-- `cnwk` — the daemon source (`nixnetd`/`nixnetctl`); this repository supplies
-  its configuration and systemd units.
-- `cygg` — the gateway failover agent used by
-  `nixnet.yggdrasilNg.failover`.
+- `cnwk` — the daemon (`nixnetd`/`nixnetctl`); this repository supplies its
+  configuration and systemd units.
+- `cygg` — the gateway failover agent used by `nixnet.yggdrasilNg.failover`,
+  and our Yggdrasil-ng build (the patches live there).
 
 No sibling `nix*` repository lists this repository as a flake input. Consumers
 import it directly through its `nixosModules`, `systemManagerModules`,

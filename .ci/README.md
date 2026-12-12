@@ -4,6 +4,6 @@ The default selection is `native,package` (the Rust checks run in cnwk, the repo
 
 Additional coverage limits:
 
-- The package build (the daemon from the cnwk input) runs alongside the Nix module and VM checks; rustfmt, clippy and the Rust tests run in cnwk.
+- The package check (fetching the released daemon) runs alongside the Nix module and VM checks; rustfmt, clippy and the Rust tests run in cnwk.
 
 Hosted Actions keeps the full portable workflow available for manual fallback.

@@ -23,14 +23,15 @@ addressed to `200::/7`, so every existing route, resolver and overlay stays as i
 
 ## The package
 
-`packages.yggdrasil-ng` (and `-static`, musl, for a host with an old glibc and no Nix) is
+`packages.yggdrasil-ng` is the released build of `cygg` (static, so it also runs on a host with
+an old glibc and no Nix; `pkgs/yggdrasil-ng` fetches it by version and checksum). It is
 upstream v0.3.2 at PR #43 (library mode: a userspace TCP/IP stack and the
-`yggdrasil-proxy` binary, no TUN and no root) plus five small patches, each an upstream
-candidate (pkgs/yggdrasil-ng/): `TCP_NOTSENT_LOWAT` on the peer sockets, an admin API
+`yggdrasil-proxy` binary, no TUN and no root) plus six small patches, each an upstream
+candidate (the patches and their notes are in `cygg`): `TCP_NOTSENT_LOWAT` on the peer sockets, an admin API
 that reads a JSON value instead of one line (so yggdrasilctl and yggdrasil-jumper
 work), an admin API that can listen on a unix socket, and the congestion control of the peer sockets by name (`tcpCongestion`, for
 example bbr on a host whose default is cubic), and a 100 ms first redial after a
-long-lived link drops.
+long-lived link drops, and a listener of the userspace stack that no longer wedges on one half-open handshake.
 
 ## What the measurements say (see experiments/009)
 

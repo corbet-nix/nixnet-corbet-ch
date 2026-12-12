@@ -290,7 +290,7 @@ in
       enable = lib.mkEnableOption "automatic gateway failover for routed networks (cygg): an agent probes the gateways of each site, and the daemon's remote subnets follow the chosen one (a restart of the daemon, which has no reload)";
       package = lib.mkOption {
         type = lib.types.package;
-        default = pkgs.cygg or (throw "nixnet.yggdrasilNg.failover.package: set it (packages.default of the cygg flake)");
+        default = pkgs.cygg or (throw "nixnet.yggdrasilNg.failover.package: set it (packages.cygg of the nixnet flake)");
         description = "The cygg package.";
       };
       sites = lib.mkOption {

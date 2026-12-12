@@ -578,17 +578,16 @@ let
   configJsonFile = pkgs.writeText "nixnet-config.json" (builtins.toJSON renderedConfig);
 
   # ---------------------------------------------------------------------
-  # nixnet package: nixnetd + nixnetctl. Defined once in cnwk's package.nix (the cnwk flake input),
-  # shared with flake.nix's own `packages` output, so there's exactly one
-  # rustPlatform.buildRustPackage call in the whole repo.
+  # nixnet package: nixnetd + nixnetctl. Defined once in pkgs/nixnet/package.nix (the released binaries of cnwk, fetched by version and checksum),
+  # shared with flake.nix's own `packages` output, so the version and the hashes are written in one place.
   # ---------------------------------------------------------------------
-  # The daemon build file (cnwk's package.nix) comes from `_module.args.nixnetPackageFile`, which the flake's exported core modules set. It is read
+  # The package file (pkgs/nixnet/package.nix) comes from `_module.args.nixnetPackageFile`, which the flake's exported core modules set. It is read
   # from `config` with a fallback, NOT declared as a function argument: a module that imports this file by path (wireguard.nix, wireless.nix, a consumer
   # that wraps it itself) must still evaluate, and an argument without a value is an error even when it has a default.
   nixnetPackageFile = config._module.args.nixnetPackageFile or null;
   nixnetPackage =
     if nixnetPackageFile == null then
-      throw "nixnet: modules/core.nix was imported by path, so `nixnet.package` has no default: set it, or import inputs.nixnet.nixosModules.core (which supplies cnwk's package.nix)"
+      throw "nixnet: modules/core.nix was imported by path, so `nixnet.package` has no default: set it, or import inputs.nixnet.nixosModules.core (which supplies pkgs/nixnet/package.nix)"
     else
       pkgs.callPackage nixnetPackageFile { };
 

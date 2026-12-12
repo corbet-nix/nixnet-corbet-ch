@@ -1,45 +1,5 @@
 {
   "nodes": {
-    "cnwk": {
-      "inputs": {
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1795521601,
-        "narHash": "sha256-jgfVcLcS6n8dmeAiibdhxteOHGGSEfUd5all6JHC/Go=",
-        "ref": "refs/heads/main",
-        "rev": "6fb2091981bae620987cd2a5d1ad3ad6edf2dd79",
-        "revCount": 21,
-        "type": "git",
-        "url": "https://forge.corbet.ch/corbet-libre/cnwk.git"
-      },
-      "original": {
-        "type": "git",
-        "url": "https://forge.corbet.ch/corbet-libre/cnwk.git"
-      }
-    },
-    "cygg": {
-      "inputs": {
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1795837274,
-        "narHash": "sha256-ZsoMJAnS1FUd0hO0K3dkdBziWyWCvXvhSKNdvLZPk+8=",
-        "ref": "refs/heads/main",
-        "rev": "8c0b026f631249daf27d43c0cfc0c279c50dbb2d",
-        "revCount": 2,
-        "type": "git",
-        "url": "https://forge.corbet.ch/corbet-infra/cygg.git"
-      },
-      "original": {
-        "type": "git",
-        "url": "https://forge.corbet.ch/corbet-infra/cygg.git"
-      }
-    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1784796856,
@@ -58,8 +18,6 @@
     },
     "root": {
       "inputs": {
-        "cnwk": "cnwk",
-        "cygg": "cygg",
         "nixpkgs": "nixpkgs"
       }
     }

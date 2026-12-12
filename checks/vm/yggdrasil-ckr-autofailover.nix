@@ -10,7 +10,7 @@ let
   diag = import ./yggdrasil-ckr-diag.nix;
   ifn = "ygg"; # the mesh interface, set on every node below
   ng = pkgs.callPackage ../../pkgs/yggdrasil-ng/package.nix { };
-  cygg = if cyggPackage == null then throw "yggdrasil-ckr-autofailover: the cygg package is not wired in (flake input cygg)" else cyggPackage;
+  cygg = if cyggPackage == null then throw "yggdrasil-ckr-autofailover: the cygg package is not wired in (packages.cygg of the nixnet flake)" else cyggPackage;
   id = {
     gw1 = {
       private = "8ec9f3b00e682f9338ac7a3a58bf14611c23b05ecbb0879a72412713f252c8380b7250860b75c9705c16704ee30f13f9ecfe6b9d909068dee03677a0abc47438";
