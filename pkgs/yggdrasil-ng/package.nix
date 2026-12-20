@@ -3,8 +3,8 @@
 #
 # Our build of Yggdrasil-ng (the Rust rewrite of the Yggdrasil mesh router): the node `yggdrasil` and the library-mode proxy `yggdrasil-proxy`
 # (a userspace TCP/IP stack, so a node can run without a TUN adapter or root; SOCKS5 and port forwards). The released static binaries of
-# corbet-infra/cygg, fetched by version and checksum; nothing is compiled here. They are upstream v0.3.2 as of PR #43 plus six small patches of
-# ours, each an upstream candidate; the pinned commit, the patches in the order they apply and what each one does are in the cygg repository
+# cygg in corbet-infra/chqt (tag cygg-v<version>), fetched by version and checksum; nothing is compiled here. They are upstream v0.3.2 as of PR #43 plus six small patches of
+# ours, each an upstream candidate; the pinned commit, the patches in the order they apply and what each one does are in corbet-infra/chqt under cygg/
 # (patches/yggdrasil-ng and its README). To move to a new release, change `version` and the hashes of this package and of pkgs/cygg together:
 # each hash is the release's SHA256SUMS line for the asset, as SRI (`nix hash convert --hash-algo sha256 --to sri <hex>`).
 #
@@ -40,7 +40,7 @@ stdenvNoCC.mkDerivation {
 
   meta = {
     description = "Yggdrasil-ng mesh router and library-mode proxy (our build, the released binaries)";
-    homepage = "https://forge.corbet.ch/corbet-infra/cygg";
+    homepage = "https://forge.corbet.ch/corbet-infra/chqt";
     license = lib.licenses.mpl20;
     mainProgram = "yggdrasil";
     platforms = [ "x86_64-linux" ];

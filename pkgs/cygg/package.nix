@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # pkgs/cygg/package.nix
 #
-# cygg, the gateway failover agent: the released static binary of corbet-infra/cygg, fetched by version and checksum; nothing is compiled here.
+# cygg, the gateway failover agent: the released static binary of cygg (corbet-infra/chqt, tag cygg-v<version>), fetched by version and checksum; nothing is compiled here.
 # The same release carries our Yggdrasil-ng build (pkgs/yggdrasil-ng/package.nix). To move to a new release, change `version` and the hashes of
 # both packages together: each hash is the release's SHA256SUMS line for the asset, as SRI (`nix hash convert --hash-algo sha256 --to sri <hex>`).
 { lib, stdenvNoCC, fetchurl }:
@@ -31,7 +31,7 @@ stdenvNoCC.mkDerivation {
 
   meta = {
     description = "Gateway failover agent for routed networks in a Yggdrasil-ng mesh (the released binary)";
-    homepage = "https://forge.corbet.ch/corbet-infra/cygg";
+    homepage = "https://forge.corbet.ch/corbet-infra/chqt";
     license = with lib.licenses; [ mit asl20 ];
     mainProgram = "cygg";
     platforms = [ "x86_64-linux" ];
