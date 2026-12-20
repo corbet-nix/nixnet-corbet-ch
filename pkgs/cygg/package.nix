@@ -6,7 +6,7 @@
 # both packages together: each hash is the release's SHA256SUMS line for the asset, as SRI (`nix hash convert --hash-algo sha256 --to sri <hex>`).
 { lib, stdenvNoCC, fetchurl }:
 let
-  version = "0.1.0";
+  version = "0.1.1";
   target = "x86_64-unknown-linux-musl";
 in
 stdenvNoCC.mkDerivation {
@@ -14,8 +14,8 @@ stdenvNoCC.mkDerivation {
   inherit version;
 
   src = fetchurl {
-    url = "https://git.corbet.ch/corbet-infra/cygg/releases/download/v${version}/cygg-v${version}-${target}";
-    hash = "sha256-wTlryAWV8xPtYoEMZrU3TMsB/cnRUFs8KImFPiJ0Dds=";
+    url = "https://git.corbet.ch/corbet-infra/chqt/releases/download/cygg-v${version}/cygg-v${version}-${target}";
+    hash = "sha256-fH/6gwU9WhetyFOLCpL8XqBqqHNQIMiEEIpXaaoYNik=";
   };
 
   dontUnpack = true;

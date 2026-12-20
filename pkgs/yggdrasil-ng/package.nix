@@ -11,15 +11,15 @@
 # The binaries are static (musl): they need no libc, so the package runs on a host with an old glibc and no Nix (a shared hosting account) as well.
 { lib, stdenvNoCC, fetchurl }:
 let
-  version = "0.1.0";
+  version = "0.1.1";
   target = "x86_64-unknown-linux-musl";
-  release = "https://git.corbet.ch/corbet-infra/cygg/releases/download/v${version}";
+  release = "https://git.corbet.ch/corbet-infra/chqt/releases/download/cygg-v${version}";
   asset = name: hash: fetchurl {
     url = "${release}/${name}-v${version}-${target}";
     inherit hash;
   };
-  yggdrasil = asset "yggdrasil" "sha256-NcX8+g86Q8WHyvVRHKjHS65rUqfHlockG7IKZh6kyOU=";
-  yggdrasil-proxy = asset "yggdrasil-proxy" "sha256-ht+QFOkth1hg681A/iLTu6AlcnDAdy08uJkb0tLYjOI=";
+  yggdrasil = asset "yggdrasil" "sha256-b/CscVNQp4Cts0hfVwj1phnkqwfjgVUnHduMC6Y0D44=";
+  yggdrasil-proxy = asset "yggdrasil-proxy" "sha256-/MNqDB8d0oKLcW0c4vb6EeA9Q5TRqkBeveKNiupivj0=";
 in
 stdenvNoCC.mkDerivation {
   pname = "yggdrasil-ng-corbet";
