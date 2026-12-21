@@ -65,9 +65,10 @@
       # are NixOS-only for now (each uses at least one primitive --
       # boot.kernel.sysctl, networking.firewall.extraCommands, or upstream
       # services.cloudflared -- outside system-manager's smaller option surface;
-      # see core.nix's own header for that boundary). `wireguard` and
-      # `wireless`, which follow them, are NOT: both are exported for
-      # system-manager as well, and for `wireless` that is the primary plane.
+      # see core.nix's own header for that boundary). `wireguard`,
+      # `yggdrasil-ng`, and `wireless`, which follow them, are NOT: all three
+      # are exported for system-manager as well, and for `wireless` that is
+      # the primary plane.
       nixosModules.overlay = ./modules/overlay.nix;
       nixosModules.mesh-gateway = ./modules/mesh-gateway.nix;
       nixosModules.netbird-group-reconcile = ./modules/netbird-group-reconcile.nix;
@@ -83,7 +84,11 @@
 
       # A node of a closed Yggdrasil-ng mesh (own interface, key generated at first start,
       # inbound default deny with declared allows). Dual stack next to any other overlay.
-      nixosModules.yggdrasil-ng = ./modules/yggdrasil-ng.nix;
+      nixosModules.yggdrasil-ng = {
+        imports = [ ./modules/yggdrasil-ng.nix ];
+        _module.args.yggdrasilNgPackageFile = ./pkgs/yggdrasil-ng/package.nix;
+        _module.args.cyggPackageFile = ./pkgs/cygg/package.nix;
+      };
 
       # The radios a host has, the networks it may join, and which of them stays
       # powered. Renders NetworkManager profiles whose key is assembled at
@@ -112,6 +117,11 @@
       # plane. `nixnet.backend.networkManager`/`.modemManager` name the distro
       # packages; this module writes the profiles and the ranking.
       systemManagerModules.wireless = ./modules/wireless.nix;
+      systemManagerModules.yggdrasil-ng = {
+        imports = [ ./modules/yggdrasil-ng.nix ];
+        _module.args.yggdrasilNgPackageFile = ./pkgs/yggdrasil-ng/package.nix;
+        _module.args.cyggPackageFile = ./pkgs/cygg/package.nix;
+      };
 
       # The packages are the published releases of cnwk, cygg, and dnsreconcile from chqz (static x86_64 Linux binaries), fetched by version and checksum.
       packages = releaseSystems (system: {
@@ -152,6 +162,8 @@
           nixnetModule = ./modules/core.nix;
           nixnetPackageFile = ./pkgs/nixnet/package.nix;
           dnsreconcilePackageFile = ./pkgs/dnsreconcile/package.nix;
+          yggdrasilNgPackageFile = ./pkgs/yggdrasil-ng/package.nix;
+          cyggPackageFile = ./pkgs/cygg/package.nix;
           cyggPackage = self.packages.${system}.cygg;
           meshGatewayModule = ./modules/mesh-gateway.nix;
           overlayModule = ./modules/overlay.nix;

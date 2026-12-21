@@ -21,8 +21,9 @@
 #     when that is enabled, else into the NixOS firewall's iptables chain;
 #   * optionally a lower route MTU towards given peers (`routeMtu`), for slow links.
 #
-# The daemon package comes from `packages.yggdrasil-ng` of this flake (our patched
-# branch); set `package` explicitly, or use an overlay that provides pkgs.yggdrasil-ng.
+# The daemon and failover agent default to the published release packages
+# wired by `nixosModules.yggdrasil-ng` and `systemManagerModules.yggdrasil-ng`
+# (override `package` / `failover.package` explicitly, or supply them via an overlay).
 {
   config,
   lib,
@@ -32,6 +33,21 @@
 }:
 let
   cfg = config.nixnet.yggdrasilNg;
+  tl = import ../lib/tooling.nix { inherit lib; };
+  yggdrasilNgPackageFile = config._module.args.yggdrasilNgPackageFile or null;
+  cyggPackageFile = config._module.args.cyggPackageFile or null;
+  defaultYggPackage =
+    if yggdrasilNgPackageFile != null then
+      pkgs.callPackage yggdrasilNgPackageFile { }
+    else
+      pkgs.yggdrasil-ng
+        or (throw "nixnet.yggdrasilNg.package: set it, or import inputs.nixnet.nixosModules.yggdrasil-ng / systemManagerModules.yggdrasil-ng");
+  defaultCyggPackage =
+    if cyggPackageFile != null then
+      pkgs.callPackage cyggPackageFile { }
+    else
+      pkgs.cygg
+        or (throw "nixnet.yggdrasilNg.failover.package: set it, or import inputs.nixnet.nixosModules.yggdrasil-ng / systemManagerModules.yggdrasil-ng");
   ingest = cfg.ingestForward;
   # the second forwarder (ingestForward.fallback), when its port is set
   fb = if ingest.enable && ingest.fallback.port != null then ingest.fallback else null;
@@ -39,29 +55,28 @@ let
   toml = pkgs.formats.toml { };
 
   # Everything of the node's configuration except the private key (added at start).
-  declaredAttrs =
-    {
-      peers = cfg.peers;
-      listen = cfg.listen;
-      allowed_public_keys = cfg.allowedPublicKeys;
-      if_name = cfg.interface;
-      if_mtu = cfg.mtu;
-      # no multicast discovery; MUST be a top-level key, or the default (all interfaces) applies
-      multicast_interfaces = [ ];
-      # root-only unix socket (mode 0600 in a 0700 runtime directory), no TCP listener
-      admin_listen = "unix://${runDir}/admin.sock";
-    }
-    // lib.optionalAttrs (cfg.groupPassword != null) { group_password = cfg.groupPassword; }
-    // lib.optionalAttrs cfg.ckr.enable {
-      # crypto-key routing: IPv4/IPv6 networks behind a peer (key -> subnets); the TUN also carries these addresses
-      tunnel_routing = {
-        enable = true;
-        yggdrasil_routing = true;
-        install_system_routes = cfg.ckr.installSystemRoutes;
-        ip_addresses = cfg.ckr.addresses;
-        remote_subnets = cfg.ckr.remoteSubnets;
-      };
+  declaredAttrs = {
+    peers = cfg.peers;
+    listen = cfg.listen;
+    allowed_public_keys = cfg.allowedPublicKeys;
+    if_name = cfg.interface;
+    if_mtu = cfg.mtu;
+    # no multicast discovery; MUST be a top-level key, or the default (all interfaces) applies
+    multicast_interfaces = [ ];
+    # root-only unix socket (mode 0600 in a 0700 runtime directory), no TCP listener
+    admin_listen = "unix://${runDir}/admin.sock";
+  }
+  // lib.optionalAttrs (cfg.groupPassword != null) { group_password = cfg.groupPassword; }
+  // lib.optionalAttrs cfg.ckr.enable {
+    # crypto-key routing: IPv4/IPv6 networks behind a peer (key -> subnets); the TUN also carries these addresses
+    tunnel_routing = {
+      enable = true;
+      yggdrasil_routing = true;
+      install_system_routes = cfg.ckr.installSystemRoutes;
+      ip_addresses = cfg.ckr.addresses;
+      remote_subnets = cfg.ckr.remoteSubnets;
     };
+  };
   declared = toml.generate "yggdrasil-ng-declared.toml" declaredAttrs;
 
   identity = "${cfg.stateDir}/identity.toml";
@@ -128,7 +143,8 @@ let
 
   routeMtuCmds = lib.concatStringsSep "\n" (
     lib.mapAttrsToList (
-      addr: mtu: "${pkgs.iproute2}/bin/ip -6 route replace ${addr}/128 dev ${cfg.interface} mtu ${toString mtu} advmss ${toString (mtu - 60)}"
+      addr: mtu:
+      "${pkgs.iproute2}/bin/ip -6 route replace ${addr}/128 dev ${cfg.interface} mtu ${toString mtu} advmss ${toString (mtu - 60)}"
     ) cfg.routeMtu
   );
 
@@ -140,6 +156,17 @@ let
         m = builtins.match "(tcp|tls|ws|wss)://.*:([0-9]+)(/.*)?" uri;
       in
       lib.optional (m != null) (lib.toInt (builtins.elemAt m 1))
+    ) cfg.listen
+  );
+
+  # UDP listen ports of QUIC peer listeners (quic://), opened on the host firewall
+  listenUdpPorts = lib.unique (
+    lib.concatMap (
+      uri:
+      let
+        m = builtins.match "quic://.*:([0-9]+)(/.*)?" uri;
+      in
+      lib.optional (m != null) (lib.toInt (builtins.elemAt m 0))
     ) cfg.listen
   );
 
@@ -166,12 +193,20 @@ let
     };
   };
 
+  isSystemManager = tl.backendOf options == "system-manager";
   # nixnet.firewall is only declared when nixnet's firewall module is imported (core.nix does);
   # a host on the plain NixOS firewall gets the iptables rendering instead.
   hasNixnetFirewall = options.nixnet ? firewall;
-  # system-manager declares neither the NixOS firewall nor systemd.sockets: the blocks that need them are left out there
-  hasNixosFirewall = lib.hasAttrByPath [ "networking" "firewall" "extraCommands" ] options;
+  # system-manager exposes a mock networking.firewall that accepts NixOS options and touches nothing;
+  # guard against both the backend and missing option surface so the mock is never written to.
+  hasNixosFirewall =
+    !isSystemManager && lib.hasAttrByPath [ "networking" "firewall" "extraCommands" ] options;
   hasSockets = lib.hasAttrByPath [ "systemd" "sockets" ] options;
+  hasFailoverOptions =
+    lib.hasAttrByPath [ "users" "users" ] options
+    && lib.hasAttrByPath [ "users" "groups" ] options
+    && lib.hasAttrByPath [ "systemd" "tmpfiles" "rules" ] options
+    && lib.hasAttrByPath [ "systemd" "paths" ] options;
   useNixnetFirewall = hasNixnetFirewall && (config.nixnet.firewall.enable or false);
 in
 {
@@ -180,7 +215,8 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.yggdrasil-ng or (throw "nixnet.yggdrasilNg.package: set it (packages.yggdrasil-ng of the nixnet flake)");
+      default = defaultYggPackage;
+      defaultText = lib.literalExpression "pkgs.callPackage ./pkgs/yggdrasil-ng/package.nix { }";
       description = "The Yggdrasil-ng package (our patched branch).";
     };
 
@@ -200,7 +236,7 @@ in
       type = lib.types.listOf lib.types.str;
       default = [ ];
       example = [ "tcp://203.0.113.5:5351" ];
-      description = "Peer listener URIs. The TCP port of each is opened on the host firewall.";
+      description = "Peer listener URIs. TCP (`tcp://`, `tls://`, `ws://`, `wss://`) and UDP (`quic://`) listener ports are opened on the host firewall.";
     };
 
     peers = lib.mkOption {
@@ -284,51 +320,124 @@ in
         default = true;
         description = "Let the node install the routes of the remote subnets in the system routing table.";
       };
+      gateway = {
+        enable = lib.mkEnableOption "iptables forwarding and NAT data plane for CKR gateway clients";
+        exitExcluded = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          default = [ ];
+          example = [
+            "10.0.0.0/8"
+            "192.168.0.0/16"
+          ];
+          description = "IPv4 CIDRs that exit-mode clients must never reach (private, special, or internal planes).";
+        };
+        clients = lib.mkOption {
+          type = lib.types.listOf (
+            lib.types.submodule {
+              options = {
+                name = lib.mkOption {
+                  type = lib.types.str;
+                  description = "Short label for rule comments.";
+                };
+                address = lib.mkOption {
+                  type = lib.types.str;
+                  description = "Client IPv4 address on the mesh interface (without prefix length).";
+                };
+                ranges = lib.mkOption {
+                  type = lib.types.listOf lib.types.str;
+                  default = [ ];
+                  description = "Destination IPv4 CIDRs this client may forward to.";
+                };
+                masqueradeRanges = lib.mkOption {
+                  type = lib.types.listOf lib.types.str;
+                  default = [ ];
+                  description = "Subset of `ranges` masqueraded when leaving an interface other than the mesh interface.";
+                };
+                exitAddress = lib.mkOption {
+                  type = lib.types.nullOr lib.types.str;
+                  default = null;
+                  description = "Optional dedicated exit-namespace IPv4 address (without prefix length) forwarded to the Internet outside `exitExcluded` and masqueraded on egress.";
+                };
+              };
+            }
+          );
+          default = [ ];
+          description = "CKR clients served by this gateway.";
+        };
+      };
     };
 
     failover = {
       enable = lib.mkEnableOption "automatic gateway failover for routed networks (cygg): an agent probes the gateways of each site, and the daemon's remote subnets follow the chosen one (a restart of the daemon, which has no reload)";
       package = lib.mkOption {
         type = lib.types.package;
-        default = pkgs.cygg or (throw "nixnet.yggdrasilNg.failover.package: set it (packages.cygg of the nixnet flake)");
+        default = defaultCyggPackage;
+        defaultText = lib.literalExpression "pkgs.callPackage ./pkgs/cygg/package.nix { }";
         description = "The cygg package.";
       };
       sites = lib.mkOption {
-        type = lib.types.attrsOf (lib.types.submodule {
-          options = {
-            subnets = lib.mkOption {
-              type = lib.types.listOf lib.types.str;
-              example = [ "192.0.2.0/24" ];
-              description = "The ranges of this site (the `inetv4` keyword too). A range may belong to one site only, and must not be in ckr.remoteSubnets.";
+        type = lib.types.attrsOf (
+          lib.types.submodule {
+            options = {
+              subnets = lib.mkOption {
+                type = lib.types.listOf lib.types.str;
+                example = [ "192.0.2.0/24" ];
+                description = "The ranges of this site (the `inetv4` keyword too). A range may belong to one site only, and must not be in ckr.remoteSubnets.";
+              };
+              pathProbe = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                description = "An IPv4 address inside the site that the current gateway answers: checks the routed path, not only the gateway node. Null = not checked.";
+              };
+              gateways = lib.mkOption {
+                type = lib.types.listOf (
+                  lib.types.submodule {
+                    options = {
+                      name = lib.mkOption { type = lib.types.str; };
+                      key = lib.mkOption {
+                        type = lib.types.str;
+                        description = "Public key of the gateway node (hex).";
+                      };
+                      probe = lib.mkOption {
+                        type = lib.types.nullOr lib.types.str;
+                        default = null;
+                        description = "Mesh address to probe; null = derived from the key.";
+                      };
+                    };
+                  }
+                );
+                description = "In order of preference; the first one is used at the start.";
+              };
             };
-            pathProbe = lib.mkOption {
-              type = lib.types.nullOr lib.types.str;
-              default = null;
-              description = "An IPv4 address inside the site that the current gateway answers: checks the routed path, not only the gateway node. Null = not checked.";
-            };
-            gateways = lib.mkOption {
-              type = lib.types.listOf (lib.types.submodule {
-                options = {
-                  name = lib.mkOption { type = lib.types.str; };
-                  key = lib.mkOption { type = lib.types.str; description = "Public key of the gateway node (hex)."; };
-                  probe = lib.mkOption {
-                    type = lib.types.nullOr lib.types.str;
-                    default = null;
-                    description = "Mesh address to probe; null = derived from the key.";
-                  };
-                };
-              });
-              description = "In order of preference; the first one is used at the start.";
-            };
-          };
-        });
+          }
+        );
         default = { };
       };
-      intervalSecs = lib.mkOption { type = lib.types.ints.positive; default = 2; description = "Seconds between probe rounds."; };
-      failures = lib.mkOption { type = lib.types.ints.positive; default = 3; description = "Missed rounds of the current gateway before another one is chosen."; };
-      holdSecs = lib.mkOption { type = lib.types.ints.unsigned; default = 30; description = "Minimum seconds between two switches (each one restarts the daemon and cuts connections)."; };
-      startupGraceSecs = lib.mkOption { type = lib.types.ints.unsigned; default = 10; description = "Seconds after the agent starts in which nothing is judged."; };
-      returnToPreferred = lib.mkOption { type = lib.types.bool; default = false; description = "Go back to the first gateway of a site when it answers again. Default: stay."; };
+      intervalSecs = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 2;
+        description = "Seconds between probe rounds.";
+      };
+      failures = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 3;
+        description = "Missed rounds of the current gateway before another one is chosen.";
+      };
+      holdSecs = lib.mkOption {
+        type = lib.types.ints.unsigned;
+        default = 30;
+        description = "Minimum seconds between two switches (each one restarts the daemon and cuts connections).";
+      };
+      startupGraceSecs = lib.mkOption {
+        type = lib.types.ints.unsigned;
+        default = 10;
+        description = "Seconds after the agent starts in which nothing is judged.";
+      };
+      returnToPreferred = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Go back to the first gateway of a site when it answers again. Default: stay.";
+      };
     };
 
     routeMtu = lib.mkOption {
@@ -404,11 +513,23 @@ in
       {
         nixnet.yggdrasilNg.rendered = {
           declared = declaredAttrs;
-          inherit routeMtuCmds;
-          keyRange = { atLeast = cfg.keyAtLeast; below = cfg.keyBelow; };
+          inherit routeMtuCmds listenPorts listenUdpPorts;
+          ckrGateway = {
+            enable = cfg.ckr.gateway.enable;
+            clientCount = lib.length cfg.ckr.gateway.clients;
+          };
+          keyRange = {
+            atLeast = cfg.keyAtLeast;
+            below = cfg.keyBelow;
+          };
           expectedPublicKey = cfg.expectedPublicKey;
           ingestForward = lib.optionalAttrs ingest.enable {
-            inherit (ingest) address port target allowFrom;
+            inherit (ingest)
+              address
+              port
+              target
+              allowFrom
+              ;
             listen = "${ingest.address}:${toString ingest.port}";
             forwardTo = "${ingest.target}:${toString ingest.port}"; # systemd-socket-proxyd splits at the last colon and cannot take brackets
             fallback = lib.optionalAttrs (fb != null) {
@@ -435,14 +556,25 @@ in
             // lib.optionalAttrs (cfg.tcpCongestion != null) { YGG_TCP_CONGESTION = cfg.tcpCongestion; }
             # the key this node is declared to run: part of the unit, so a change of the declared key restarts the unit when the
             # configuration is switched (the key itself is in the identity file, which no generated option contains)
-            // lib.optionalAttrs (cfg.expectedPublicKey != null) { YGG_EXPECTED_PUBLIC_KEY = cfg.expectedPublicKey; };
+            // lib.optionalAttrs (cfg.expectedPublicKey != null) {
+              YGG_EXPECTED_PUBLIC_KEY = cfg.expectedPublicKey;
+            };
           serviceConfig = {
-            ExecStartPre = if fo.enable then [ "${prepare}" cyggRender ] else "${prepare}";
+            ExecStartPre =
+              if fo.enable then
+                [
+                  "${prepare}"
+                  cyggRender
+                ]
+              else
+                "${prepare}";
             ExecStart = "${cfg.package}/bin/yggdrasil -c ${runDir}/node.toml -l warn";
-            ExecStartPost = lib.mkIf (cfg.routeMtu != { }) (pkgs.writeShellScript "yggdrasil-ng-routes" ''
-              for i in $(seq 20); do ${pkgs.iproute2}/bin/ip link show ${cfg.interface} >/dev/null 2>&1 && break; sleep 0.5; done
-              ${routeMtuCmds}
-            '');
+            ExecStartPost = lib.mkIf (cfg.routeMtu != { }) (
+              pkgs.writeShellScript "yggdrasil-ng-routes" ''
+                for i in $(seq 20); do ${pkgs.iproute2}/bin/ip link show ${cfg.interface} >/dev/null 2>&1 && break; sleep 0.5; done
+                ${routeMtuCmds}
+              ''
+            );
             RuntimeDirectory = "yggdrasil-ng";
             RuntimeDirectoryMode = "0700";
             StateDirectory = "yggdrasil-ng";
@@ -468,193 +600,351 @@ in
       }
 
       # peer listeners on the host firewall + the inbound policy of the mesh interface
-      (lib.mkIf useNixnetFirewall (lib.optionalAttrs hasNixnetFirewall {
-        nixnet.firewall.allow =
-          (map (p: {
-            protocol = "tcp";
-            ports = [ p ];
-            comment = "yggdrasil-ng peer listener";
-          }) listenPorts)
-          ++ (map (a: {
-            inherit (a) protocol ports;
-            sourcesV6 = a.from;
-            interface = cfg.interface;
-            comment = if a.comment != "" then a.comment else "yggdrasil-ng access";
-          }) cfg.access);
-      }))
+      (lib.mkIf useNixnetFirewall (
+        lib.optionalAttrs hasNixnetFirewall {
+          nixnet.firewall.allow =
+            (map (p: {
+              protocol = "tcp";
+              ports = [ p ];
+              comment = "yggdrasil-ng peer listener";
+            }) listenPorts)
+            ++ (map (p: {
+              protocol = "udp";
+              ports = [ p ];
+              comment = "yggdrasil-ng peer listener (quic)";
+            }) listenUdpPorts)
+            ++ (map (a: {
+              inherit (a) protocol ports;
+              sourcesV6 = a.from;
+              interface = cfg.interface;
+              comment = if a.comment != "" then a.comment else "yggdrasil-ng access";
+            }) cfg.access);
+        }
+      ))
 
-      (lib.optionalAttrs hasNixosFirewall (lib.mkIf (!useNixnetFirewall) {
-        networking.firewall.allowedTCPPorts = listenPorts;
-        networking.firewall.extraCommands = lib.concatMapStringsSep "\n" (
-          a:
-          lib.concatMapStringsSep "\n" (
-            src:
+      (lib.optionalAttrs hasNixosFirewall (
+        lib.mkIf (!useNixnetFirewall) {
+          networking.firewall.allowedTCPPorts = listenPorts;
+          networking.firewall.allowedUDPPorts = listenUdpPorts;
+          networking.firewall.extraCommands = lib.concatMapStringsSep "\n" (
+            a:
             lib.concatMapStringsSep "\n" (
-              port: "ip6tables -A nixos-fw -i ${cfg.interface} -s ${src}/128 -p ${a.protocol} --dport ${toString port} -j nixos-fw-accept"
-            ) a.ports
-          ) a.from
-        ) cfg.access;
-        networking.firewall.extraStopCommands = lib.concatMapStringsSep "\n" (
-          a:
-          lib.concatMapStringsSep "\n" (
-            src:
+              src:
+              lib.concatMapStringsSep "\n" (
+                port:
+                "ip6tables -A nixos-fw -i ${cfg.interface} -s ${src}/128 -p ${a.protocol} --dport ${toString port} -j nixos-fw-accept"
+              ) a.ports
+            ) a.from
+          ) cfg.access;
+          networking.firewall.extraStopCommands = lib.concatMapStringsSep "\n" (
+            a:
             lib.concatMapStringsSep "\n" (
-              port: "ip6tables -D nixos-fw -i ${cfg.interface} -s ${src}/128 -p ${a.protocol} --dport ${toString port} -j nixos-fw-accept || true"
-            ) a.ports
-          ) a.from
-        ) cfg.access;
-      }))
+              src:
+              lib.concatMapStringsSep "\n" (
+                port:
+                "ip6tables -D nixos-fw -i ${cfg.interface} -s ${src}/128 -p ${a.protocol} --dport ${toString port} -j nixos-fw-accept || true"
+              ) a.ports
+            ) a.from
+          ) cfg.access;
+        }
+      ))
+
+      # CKR gateway iptables data plane (NixOS iptables firewall only; hosts manage net.ipv4.ip_forward themselves)
+      (lib.mkIf cfg.ckr.gateway.enable {
+        assertions = [
+          {
+            assertion = cfg.ckr.enable;
+            message = "nixnet.yggdrasilNg.ckr.gateway: requires nixnet.yggdrasilNg.ckr.enable = true.";
+          }
+          {
+            assertion = hasNixosFirewall && !useNixnetFirewall;
+            message = "nixnet.yggdrasilNg.ckr.gateway renders iptables chains for the NixOS firewall; system-manager and nixnet.firewall are not supported.";
+          }
+          {
+            assertion = lib.all (
+              c: lib.all (r: lib.elem r c.ranges) c.masqueradeRanges
+            ) cfg.ckr.gateway.clients;
+            message = "nixnet.yggdrasilNg.ckr.gateway: every entry in masqueradeRanges must be a member of ranges.";
+          }
+        ];
+      })
+
+      (lib.optionalAttrs hasNixosFirewall (
+        lib.mkIf (cfg.ckr.gateway.enable && !useNixnetFirewall && cfg.ckr.gateway.clients != [ ]) (
+          let
+            ifc = cfg.interface;
+            clients = cfg.ckr.gateway.clients;
+            exits = lib.filter (c: c.exitAddress != null) clients;
+            inputRules = c: [
+              "iptables -A nixos-fw -i ${ifc} -s ${c.address}/32 -j nixos-fw-accept -m comment --comment 'ygg ckr client ${c.name}'"
+            ];
+            inputStopRules = c: [
+              "iptables -D nixos-fw -i ${ifc} -s ${c.address}/32 -j nixos-fw-accept -m comment --comment 'ygg ckr client ${c.name}' 2>/dev/null || true"
+            ];
+            fwdRules =
+              c:
+              (map (
+                r:
+                "iptables -A nixos-fw-ygg-fwd -i ${ifc} -s ${c.address}/32 -d ${r} -j ACCEPT -m comment --comment 'ygg ckr client ${c.name}'"
+              ) c.ranges)
+              ++ [
+                "iptables -A nixos-fw-ygg-fwd -o ${ifc} -d ${c.address}/32 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT -m comment --comment 'ygg ckr client ${c.name}'"
+              ];
+            exitFwdRules =
+              c:
+              (map (
+                d:
+                "iptables -A nixos-fw-ygg-fwd -i ${ifc} -s ${c.exitAddress}/32 -d ${d} -j DROP -m comment --comment 'ygg ckr exit ${c.name}: not into ${d}'"
+              ) cfg.ckr.gateway.exitExcluded)
+              ++ [
+                "iptables -A nixos-fw-ygg-fwd -i ${ifc} -o ${ifc} -s ${c.exitAddress}/32 -j DROP -m comment --comment 'ygg ckr exit ${c.name}: not back into the mesh'"
+                "iptables -A nixos-fw-ygg-fwd -i ${ifc} -s ${c.exitAddress}/32 -j ACCEPT -m comment --comment 'ygg ckr exit ${c.name}'"
+                "iptables -A nixos-fw-ygg-fwd -o ${ifc} -d ${c.exitAddress}/32 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT -m comment --comment 'ygg ckr exit ${c.name}'"
+                "iptables -A nixos-fw-ygg-fwd -o ${ifc} -d ${c.exitAddress}/32 -j DROP -m comment --comment 'ygg ckr exit ${c.name}: nothing opens a connection towards the namespace'"
+              ];
+            natRules =
+              c:
+              map (
+                r:
+                "iptables -t nat -A nixos-fw-ygg-masq -s ${c.address}/32 -d ${r} ! -o ${ifc} -j MASQUERADE -m comment --comment 'ygg ckr client ${c.name}'"
+              ) c.masqueradeRanges;
+            exitNatRules = c: [
+              "iptables -t nat -A nixos-fw-ygg-masq -s ${c.exitAddress}/32 ! -o ${ifc} -j MASQUERADE -m comment --comment 'ygg ckr exit ${c.name}'"
+            ];
+          in
+          {
+            networking.firewall = {
+              extraCommands = lib.concatStringsSep "\n" (
+                (lib.concatMap inputRules clients)
+                ++ [
+                  "iptables -N nixos-fw-ygg-fwd 2>/dev/null || true"
+                  "iptables -F nixos-fw-ygg-fwd"
+                  "iptables -t nat -N nixos-fw-ygg-masq 2>/dev/null || true"
+                  "iptables -t nat -F nixos-fw-ygg-masq"
+                ]
+                ++ (lib.concatMap fwdRules clients)
+                ++ (lib.concatMap exitFwdRules exits)
+                ++ [
+                  "iptables -A nixos-fw-ygg-fwd -i ${ifc} -j DROP -m comment --comment 'ygg: nothing else from the mesh is forwarded'"
+                ]
+                ++ (lib.concatMap natRules clients)
+                ++ (lib.concatMap exitNatRules exits)
+                ++ [
+                  "iptables -D FORWARD -j nixos-fw-ygg-fwd 2>/dev/null || true"
+                  "iptables -I FORWARD 1 -j nixos-fw-ygg-fwd"
+                  "iptables -t nat -D POSTROUTING -j nixos-fw-ygg-masq 2>/dev/null || true"
+                  "iptables -t nat -I POSTROUTING 1 -j nixos-fw-ygg-masq"
+                ]
+              );
+              extraStopCommands = lib.concatStringsSep "\n" (
+                (lib.concatMap inputStopRules clients)
+                ++ [
+                  "iptables -D FORWARD -j nixos-fw-ygg-fwd 2>/dev/null || true"
+                  "iptables -F nixos-fw-ygg-fwd 2>/dev/null || true"
+                  "iptables -X nixos-fw-ygg-fwd 2>/dev/null || true"
+                  "iptables -t nat -D POSTROUTING -j nixos-fw-ygg-masq 2>/dev/null || true"
+                  "iptables -t nat -F nixos-fw-ygg-masq 2>/dev/null || true"
+                  "iptables -t nat -X nixos-fw-ygg-masq 2>/dev/null || true"
+                ]
+              );
+            };
+          }
+        )
+      ))
 
       # automatic gateway failover: the agent (own user, CAP_NET_RAW only) probes and writes its state file; a path unit restarts the
       # daemon when that file changes, and the daemon's own ExecStartPre renders the chosen gateways into its configuration
-      (lib.mkIf fo.enable {
+      (lib.mkIf (fo.enable && !hasFailoverOptions) {
         assertions = [
           {
-            assertion = cfg.ckr.enable && fo.sites != { };
-            message = "nixnet.yggdrasilNg.failover: needs ckr.enable and at least one site.";
+            assertion = false;
+            message = "nixnet.yggdrasilNg.failover needs users, systemd.tmpfiles.rules and systemd.paths, which this module system does not declare.";
           }
         ];
-        users.users.cygg = {
-          isSystemUser = true;
-          group = "cygg";
-          description = "cygg gateway failover agent";
-        };
-        users.groups.cygg = { };
-        systemd.tmpfiles.rules = [ "d /var/lib/cygg 0755 cygg cygg -" ];
-        systemd.services.cygg = {
-          description = "Gateway failover agent for the Yggdrasil-ng mesh";
-          wantedBy = [ "multi-user.target" ];
-          after = [ "yggdrasil-ng.service" ];
-          wants = [ "yggdrasil-ng.service" ];
-          serviceConfig = {
-            ExecStart = "${fo.package}/bin/cygg run ${cyggConfig}";
-            User = "cygg";
-            Group = "cygg";
-            StateDirectory = "cygg";
-            StateDirectoryMode = "0755";
-            Restart = "always";
-            RestartSec = 2;
-            AmbientCapabilities = [ "CAP_NET_RAW" ];
-            CapabilityBoundingSet = [ "CAP_NET_RAW" ];
-            NoNewPrivileges = true;
-            ProtectSystem = "strict";
-            ProtectHome = true;
-            PrivateTmp = true;
-            PrivateDevices = true;
-            ProtectKernelTunables = true;
-            ProtectKernelModules = true;
-            ProtectControlGroups = true;
-            LockPersonality = true;
-            MemoryDenyWriteExecute = true;
-            RestrictNamespaces = true;
-            RestrictRealtime = true;
-            RestrictAddressFamilies = [ "AF_INET" "AF_INET6" ];
-            SystemCallFilter = [ "@system-service" ];
-          };
-        };
-        systemd.paths.cygg-apply = {
-          wantedBy = [ "multi-user.target" ];
-          pathConfig.PathChanged = "/var/lib/cygg/state.json";
-        };
-        systemd.services.cygg-apply = {
-          description = "Restart the Yggdrasil-ng daemon with the gateways the agent chose";
-          serviceConfig = {
-            Type = "oneshot";
-            ExecStart = "${pkgs.systemd}/bin/systemctl restart yggdrasil-ng.service";
-          };
-        };
       })
+
+      (lib.optionalAttrs hasFailoverOptions (
+        lib.mkIf fo.enable {
+          assertions = [
+            {
+              assertion = cfg.ckr.enable && fo.sites != { };
+              message = "nixnet.yggdrasilNg.failover: needs ckr.enable and at least one site.";
+            }
+          ];
+          users.users.cygg = {
+            isSystemUser = true;
+            group = "cygg";
+            description = "cygg gateway failover agent";
+          };
+          users.groups.cygg = { };
+          systemd.tmpfiles.rules = [ "d /var/lib/cygg 0755 cygg cygg -" ];
+          systemd.services.cygg = {
+            description = "Gateway failover agent for the Yggdrasil-ng mesh";
+            wantedBy = [ "multi-user.target" ];
+            after = [ "yggdrasil-ng.service" ];
+            wants = [ "yggdrasil-ng.service" ];
+            serviceConfig = {
+              ExecStart = "${fo.package}/bin/cygg run ${cyggConfig}";
+              User = "cygg";
+              Group = "cygg";
+              StateDirectory = "cygg";
+              StateDirectoryMode = "0755";
+              Restart = "always";
+              RestartSec = 2;
+              AmbientCapabilities = [ "CAP_NET_RAW" ];
+              CapabilityBoundingSet = [ "CAP_NET_RAW" ];
+              NoNewPrivileges = true;
+              ProtectSystem = "strict";
+              ProtectHome = true;
+              PrivateTmp = true;
+              PrivateDevices = true;
+              ProtectKernelTunables = true;
+              ProtectKernelModules = true;
+              ProtectControlGroups = true;
+              LockPersonality = true;
+              MemoryDenyWriteExecute = true;
+              RestrictNamespaces = true;
+              RestrictRealtime = true;
+              RestrictAddressFamilies = [
+                "AF_INET"
+                "AF_INET6"
+              ];
+              SystemCallFilter = [ "@system-service" ];
+            };
+          };
+          systemd.paths.cygg-apply = {
+            wantedBy = [ "multi-user.target" ];
+            pathConfig.PathChanged = "/var/lib/cygg/state.json";
+          };
+          systemd.services.cygg-apply = {
+            description = "Restart the Yggdrasil-ng daemon with the gateways the agent chose";
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = "${pkgs.systemd}/bin/systemctl restart yggdrasil-ng.service";
+            };
+          };
+        }
+      ))
 
       # the ingest forwarder: socket-activated, bound to the node address only
       (lib.mkIf (ingest.enable && !hasSockets) {
-        assertions = [{
-          assertion = false;
-          message = "nixnet.yggdrasilNg.ingestForward needs systemd.sockets, which this module system does not declare (system-manager hosts do not run the forwarder).";
-        }];
-      })
-
-      (lib.optionalAttrs hasSockets (lib.mkIf ingest.enable {
         assertions = [
           {
-            assertion = ingest.address != "" && ingest.target != "" && ingest.allowFrom != [ ];
-            message = "nixnet.yggdrasilNg.ingestForward: address, target and allowFrom must all be set.";
-          }
-          {
-            assertion = !(lib.elem ingest.address [ "0.0.0.0" "::" "" ]);
-            message = "nixnet.yggdrasilNg.ingestForward.address must be one concrete address, never a wildcard.";
-          }
-          {
-            assertion = fb == null || (fb.target != "" && fb.port != ingest.port);
-            message = "nixnet.yggdrasilNg.ingestForward.fallback: a target, and a port other than ingestForward.port.";
+            assertion = false;
+            message = "nixnet.yggdrasilNg.ingestForward needs systemd.sockets, which this module system does not declare (system-manager hosts do not run the forwarder).";
           }
         ];
-        systemd.sockets.yggdrasil-ingest-fallback = lib.mkIf (fb != null) {
-          description = "Ingest forwarder into the mesh, fallback receiver (${ingest.address}:${toString fb.port})";
-          wantedBy = [ "sockets.target" ];
-          listenStreams = [ "${ingest.address}:${toString fb.port}" ];
-          socketConfig = {
-            FreeBind = true;
-            Accept = false;
-          };
-        };
-        systemd.services.yggdrasil-ingest-fallback = lib.mkIf (fb != null) {
-          description = "Ingest forwarder into the mesh, fallback receiver";
-          after = [ "yggdrasil-ng.service" ];
-          serviceConfig = {
-            ExecStart = "${pkgs.systemd}/lib/systemd/systemd-socket-proxyd ${fb.target}:${toString fb.targetPort}";
-            DynamicUser = true;
-            PrivateTmp = true;
-            PrivateDevices = true;
-            ProtectSystem = "strict";
-            ProtectHome = true;
-            NoNewPrivileges = true;
-            RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" ];
-          };
-        };
-        systemd.sockets.yggdrasil-ingest = {
-          description = "Ingest forwarder into the mesh (${ingest.address}:${toString ingest.port})";
-          wantedBy = [ "sockets.target" ];
-          listenStreams = [ "${ingest.address}:${toString ingest.port}" ];
-          socketConfig = {
-            FreeBind = true; # the node address may come up after the socket
-            Accept = false;
-          };
-        };
-        systemd.services.yggdrasil-ingest = {
-          description = "Ingest forwarder into the mesh";
-          after = [ "yggdrasil-ng.service" ];
-          serviceConfig = {
-            ExecStart = "${pkgs.systemd}/lib/systemd/systemd-socket-proxyd ${ingest.target}:${toString ingest.port}";
-            DynamicUser = true;
-            PrivateTmp = true;
-            PrivateDevices = true;
-            ProtectSystem = "strict";
-            ProtectHome = true;
-            NoNewPrivileges = true;
-            RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" ];
-          };
-        };
-      }))
+      })
 
-      (lib.mkIf (ingest.enable && useNixnetFirewall) (lib.optionalAttrs hasNixnetFirewall {
-        nixnet.firewall.allow = [
-          {
-            protocol = "tcp";
-            ports = [ ingest.port ] ++ fbPorts;
-            sourcesV4 = ingest.allowFrom;
-            comment = "ingest forwarder: pod pools only";
-          }
-        ];
-      }))
+      (lib.optionalAttrs hasSockets (
+        lib.mkIf ingest.enable {
+          assertions = [
+            {
+              assertion = ingest.address != "" && ingest.target != "" && ingest.allowFrom != [ ];
+              message = "nixnet.yggdrasilNg.ingestForward: address, target and allowFrom must all be set.";
+            }
+            {
+              assertion =
+                !(lib.elem ingest.address [
+                  "0.0.0.0"
+                  "::"
+                  ""
+                ]);
+              message = "nixnet.yggdrasilNg.ingestForward.address must be one concrete address, never a wildcard.";
+            }
+            {
+              assertion = fb == null || (fb.target != "" && fb.port != ingest.port);
+              message = "nixnet.yggdrasilNg.ingestForward.fallback: a target, and a port other than ingestForward.port.";
+            }
+          ];
+          systemd.sockets.yggdrasil-ingest-fallback = lib.mkIf (fb != null) {
+            description = "Ingest forwarder into the mesh, fallback receiver (${ingest.address}:${toString fb.port})";
+            wantedBy = [ "sockets.target" ];
+            listenStreams = [ "${ingest.address}:${toString fb.port}" ];
+            socketConfig = {
+              FreeBind = true;
+              Accept = false;
+            };
+          };
+          systemd.services.yggdrasil-ingest-fallback = lib.mkIf (fb != null) {
+            description = "Ingest forwarder into the mesh, fallback receiver";
+            after = [ "yggdrasil-ng.service" ];
+            serviceConfig = {
+              ExecStart = "${pkgs.systemd}/lib/systemd/systemd-socket-proxyd ${fb.target}:${toString fb.targetPort}";
+              DynamicUser = true;
+              PrivateTmp = true;
+              PrivateDevices = true;
+              ProtectSystem = "strict";
+              ProtectHome = true;
+              NoNewPrivileges = true;
+              RestrictAddressFamilies = [
+                "AF_INET"
+                "AF_INET6"
+                "AF_UNIX"
+              ];
+            };
+          };
+          systemd.sockets.yggdrasil-ingest = {
+            description = "Ingest forwarder into the mesh (${ingest.address}:${toString ingest.port})";
+            wantedBy = [ "sockets.target" ];
+            listenStreams = [ "${ingest.address}:${toString ingest.port}" ];
+            socketConfig = {
+              FreeBind = true; # the node address may come up after the socket
+              Accept = false;
+            };
+          };
+          systemd.services.yggdrasil-ingest = {
+            description = "Ingest forwarder into the mesh";
+            after = [ "yggdrasil-ng.service" ];
+            serviceConfig = {
+              ExecStart = "${pkgs.systemd}/lib/systemd/systemd-socket-proxyd ${ingest.target}:${toString ingest.port}";
+              DynamicUser = true;
+              PrivateTmp = true;
+              PrivateDevices = true;
+              ProtectSystem = "strict";
+              ProtectHome = true;
+              NoNewPrivileges = true;
+              RestrictAddressFamilies = [
+                "AF_INET"
+                "AF_INET6"
+                "AF_UNIX"
+              ];
+            };
+          };
+        }
+      ))
 
-      (lib.optionalAttrs hasNixosFirewall (lib.mkIf (ingest.enable && !useNixnetFirewall) {
-        networking.firewall.extraCommands = lib.concatMapStringsSep "\n" (
-          src: lib.concatMapStringsSep "\n" (port: "iptables -A nixos-fw -s ${src} -d ${ingest.address} -p tcp --dport ${toString port} -j nixos-fw-accept -m comment --comment yggdrasil-ingest") ([ ingest.port ] ++ fbPorts)
-        ) ingest.allowFrom;
-        networking.firewall.extraStopCommands = lib.concatMapStringsSep "\n" (
-          src: lib.concatMapStringsSep "\n" (port: "iptables -D nixos-fw -s ${src} -d ${ingest.address} -p tcp --dport ${toString port} -j nixos-fw-accept -m comment --comment yggdrasil-ingest || true") ([ ingest.port ] ++ fbPorts)
-        ) ingest.allowFrom;
-      }))
+      (lib.mkIf (ingest.enable && useNixnetFirewall) (
+        lib.optionalAttrs hasNixnetFirewall {
+          nixnet.firewall.allow = [
+            {
+              protocol = "tcp";
+              ports = [ ingest.port ] ++ fbPorts;
+              sourcesV4 = ingest.allowFrom;
+              comment = "ingest forwarder: pod pools only";
+            }
+          ];
+        }
+      ))
+
+      (lib.optionalAttrs hasNixosFirewall (
+        lib.mkIf (ingest.enable && !useNixnetFirewall) {
+          networking.firewall.extraCommands = lib.concatMapStringsSep "\n" (
+            src:
+            lib.concatMapStringsSep "\n" (
+              port:
+              "iptables -A nixos-fw -s ${src} -d ${ingest.address} -p tcp --dport ${toString port} -j nixos-fw-accept -m comment --comment yggdrasil-ingest"
+            ) ([ ingest.port ] ++ fbPorts)
+          ) ingest.allowFrom;
+          networking.firewall.extraStopCommands = lib.concatMapStringsSep "\n" (
+            src:
+            lib.concatMapStringsSep "\n" (
+              port:
+              "iptables -D nixos-fw -s ${src} -d ${ingest.address} -p tcp --dport ${toString port} -j nixos-fw-accept -m comment --comment yggdrasil-ingest || true"
+            ) ([ ingest.port ] ++ fbPorts)
+          ) ingest.allowFrom;
+        }
+      ))
     ]
   );
 }

@@ -28,6 +28,8 @@
   nixnetModule,
   nixnetPackageFile,
   dnsreconcilePackageFile,
+  yggdrasilNgPackageFile ? null,
+  cyggPackageFile ? null,
   cyggPackage ? null,
   meshGatewayModule,
   overlayModule,
@@ -41,6 +43,8 @@ let
   baseline = {
     _module.args.nixnetPackageFile = nixnetPackageFile;
     _module.args.dnsreconcilePackageFile = dnsreconcilePackageFile;
+    _module.args.yggdrasilNgPackageFile = yggdrasilNgPackageFile;
+    _module.args.cyggPackageFile = cyggPackageFile;
     boot.loader.grub.enable = false;
     fileSystems."/" = {
       device = "none";
@@ -1069,6 +1073,254 @@ let
       };
     }
   ];
+  yggDefaultPkgCfg = evalModules [
+    (moduleDir + "/yggdrasil-ng.nix")
+    {
+      nixnet.yggdrasilNg = {
+        enable = true;
+        allowedPublicKeys = [ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ];
+      };
+    }
+  ];
+  yggQuicCfg = evalModules [
+    (moduleDir + "/yggdrasil-ng.nix")
+    {
+      nixnet.yggdrasilNg = {
+        enable = true;
+        package = yggFake;
+        listen = [
+          "tcp://192.0.2.5:5351"
+          "quic://192.0.2.5:5352"
+        ];
+        allowedPublicKeys = [ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ];
+      };
+    }
+  ];
+  yggQuicNixnetFwCfg = evalModules [
+    nixnetModule
+    (moduleDir + "/yggdrasil-ng.nix")
+    {
+      networking.firewall.enable = false;
+      nixnet.interfaces.eth0.addressing = {
+        v4 = "static";
+        v6 = "none";
+      };
+      nixnet.firewall = {
+        enable = true;
+        management.interfaces = [ "eth0" ];
+      };
+      nixnet.yggdrasilNg = {
+        enable = true;
+        package = yggFake;
+        listen = [
+          "tcp://192.0.2.5:5351"
+          "quic://192.0.2.5:5352"
+        ];
+        allowedPublicKeys = [ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ];
+      };
+    }
+  ];
+  yggCkrGwCfg = evalModules [
+    (moduleDir + "/yggdrasil-ng.nix")
+    {
+      nixnet.yggdrasilNg = {
+        enable = true;
+        package = yggFake;
+        allowedPublicKeys = [ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ];
+        ckr = {
+          enable = true;
+          addresses = [ "198.51.100.1/24" ];
+          gateway = {
+            enable = true;
+            exitExcluded = [ "192.0.2.0/24" ];
+            clients = [
+              {
+                name = "client-a";
+                address = "198.51.100.10";
+                ranges = [
+                  "203.0.113.0/24"
+                  "192.0.2.0/24"
+                ];
+                masqueradeRanges = [ "203.0.113.0/24" ];
+                exitAddress = "198.51.100.20";
+              }
+            ];
+          };
+        };
+      };
+    }
+  ];
+  yggCkrGwNoCkr = evalModules [
+    (moduleDir + "/yggdrasil-ng.nix")
+    {
+      nixnet.yggdrasilNg = {
+        enable = true;
+        package = yggFake;
+        allowedPublicKeys = [ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ];
+        ckr.gateway = {
+          enable = true;
+          clients = [
+            {
+              name = "client-a";
+              address = "198.51.100.10";
+              ranges = [ "203.0.113.0/24" ];
+            }
+          ];
+        };
+      };
+    }
+  ];
+  yggCkrGwBadMasq = evalModules [
+    (moduleDir + "/yggdrasil-ng.nix")
+    {
+      nixnet.yggdrasilNg = {
+        enable = true;
+        package = yggFake;
+        allowedPublicKeys = [ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ];
+        ckr = {
+          enable = true;
+          gateway = {
+            enable = true;
+            clients = [
+              {
+                name = "client-a";
+                address = "198.51.100.10";
+                ranges = [ "203.0.113.0/24" ];
+                masqueradeRanges = [ "192.0.2.0/24" ];
+              }
+            ];
+          };
+        };
+      };
+    }
+  ];
+  yggCkrGwNixnetFw = evalModules [
+    nixnetModule
+    (moduleDir + "/yggdrasil-ng.nix")
+    {
+      networking.firewall.enable = false;
+      nixnet.interfaces.eth0.addressing = {
+        v4 = "static";
+        v6 = "none";
+      };
+      nixnet.firewall = {
+        enable = true;
+        management.interfaces = [ "eth0" ];
+      };
+      nixnet.yggdrasilNg = {
+        enable = true;
+        package = yggFake;
+        allowedPublicKeys = [ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ];
+        ckr = {
+          enable = true;
+          gateway = {
+            enable = true;
+            clients = [
+              {
+                name = "client-a";
+                address = "198.51.100.10";
+                ranges = [ "203.0.113.0/24" ];
+              }
+            ];
+          };
+        };
+      };
+    }
+  ];
+  yggSysMgrCfg =
+    (lib.evalModules {
+      modules = [
+        (moduleDir + "/yggdrasil-ng.nix")
+        {
+          options = {
+            system-manager.allowAnyDistro = lib.mkOption {
+              type = lib.types.bool;
+              default = true;
+            };
+            systemd.services = lib.mkOption {
+              type = lib.types.attrsOf lib.types.anything;
+              default = { };
+            };
+            assertions = lib.mkOption {
+              type = lib.types.listOf lib.types.anything;
+              default = [ ];
+            };
+          };
+          config = {
+            _module.args = {
+              inherit pkgs yggdrasilNgPackageFile cyggPackageFile;
+            };
+            nixnet.yggdrasilNg = {
+              enable = true;
+              listen = [
+                "tcp://192.0.2.5:5351"
+                "quic://192.0.2.5:5352"
+              ];
+              allowedPublicKeys = [ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ];
+            };
+          };
+        }
+      ];
+    }).config;
+  yggSysMgrMockFwCfg =
+    (lib.evalModules {
+      modules = [
+        (moduleDir + "/yggdrasil-ng.nix")
+        {
+          options = {
+            system-manager.allowAnyDistro = lib.mkOption {
+              type = lib.types.bool;
+              default = true;
+            };
+            systemd.services = lib.mkOption {
+              type = lib.types.attrsOf lib.types.anything;
+              default = { };
+            };
+            assertions = lib.mkOption {
+              type = lib.types.listOf lib.types.anything;
+              default = [ ];
+            };
+            networking.firewall = {
+              allowedTCPPorts = lib.mkOption {
+                type = lib.types.listOf lib.types.port;
+                default = [ ];
+              };
+              allowedUDPPorts = lib.mkOption {
+                type = lib.types.listOf lib.types.port;
+                default = [ ];
+              };
+              extraCommands = lib.mkOption {
+                type = lib.types.lines;
+                default = "";
+              };
+              extraStopCommands = lib.mkOption {
+                type = lib.types.lines;
+                default = "";
+              };
+            };
+          };
+          config = {
+            _module.args = {
+              inherit pkgs yggdrasilNgPackageFile cyggPackageFile;
+            };
+            nixnet.yggdrasilNg = {
+              enable = true;
+              listen = [
+                "tcp://192.0.2.5:5351"
+                "quic://192.0.2.5:5352"
+              ];
+              allowedPublicKeys = [ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ];
+              access = [
+                {
+                  from = [ "2001:db8:1111:2222:3333:4444:5555:6666" ];
+                  ports = [ 4318 ];
+                }
+              ];
+            };
+          };
+        }
+      ];
+    }).config;
   yggResults = [
     (check
       "yggdrasil-ng: the declared key is part of the unit (a change of it restarts the unit) and rendered"
@@ -1169,6 +1421,87 @@ let
     (check "yggdrasil-ng: peers without allowedPublicKeys are refused by an assertion" (builtins.any (
       a: !a.assertion
     ) yggBad.assertions) "the open-mesh configuration was accepted")
+    (check "yggdrasil-ng: default release packages come from _module.args" (
+      yggDefaultPkgCfg.nixnet.yggdrasilNg.package.pname == "yggdrasil-ng-corbet"
+      && yggDefaultPkgCfg.nixnet.yggdrasilNg.failover.package.pname == "cygg"
+    ) "unexpected default package pnames")
+    (check "yggdrasil-ng: quic listener opens UDP port on plain NixOS firewall" (
+      builtins.elem 5352 yggQuicCfg.networking.firewall.allowedUDPPorts
+      && builtins.elem 5351 yggQuicCfg.networking.firewall.allowedTCPPorts
+      && !(builtins.elem 5352 yggQuicCfg.networking.firewall.allowedTCPPorts)
+      && yggQuicCfg.nixnet.yggdrasilNg.rendered.listenPorts == [ 5351 ]
+      && yggQuicCfg.nixnet.yggdrasilNg.rendered.listenUdpPorts == [ 5352 ]
+    ) (builtins.toJSON yggQuicCfg.networking.firewall.allowedUDPPorts))
+    (check "yggdrasil-ng: quic listener opens UDP port on nixnet.firewall" (
+      builtins.all (a: a.assertion) yggQuicNixnetFwCfg.assertions
+      && builtins.any (
+        r: r.protocol == "udp" && r.ports == [ 5352 ] && r.comment == "yggdrasil-ng peer listener (quic)"
+      ) yggQuicNixnetFwCfg.nixnet.firewall.allow
+    ) (builtins.toJSON yggQuicNixnetFwCfg.nixnet.firewall.allow))
+    (check
+      "yggdrasil-ng ckr.gateway: renders input, forward, exit, NAT, and teardown rules without masquerading non-masqueraded ranges"
+      (
+        let
+          up = yggCkrGwCfg.networking.firewall.extraCommands;
+          down = yggCkrGwCfg.networking.firewall.extraStopCommands;
+        in
+        builtins.all (a: a.assertion) yggCkrGwCfg.assertions
+        &&
+          yggCkrGwCfg.nixnet.yggdrasilNg.rendered.ckrGateway == {
+            enable = true;
+            clientCount = 1;
+          }
+        && lib.hasInfix "iptables -A nixos-fw -i ygg -s 198.51.100.10/32 -j nixos-fw-accept -m comment --comment 'ygg ckr client client-a'" up
+        && lib.hasInfix "iptables -N nixos-fw-ygg-fwd 2>/dev/null || true" up
+        && lib.hasInfix "iptables -F nixos-fw-ygg-fwd" up
+        && lib.hasInfix "iptables -t nat -N nixos-fw-ygg-masq 2>/dev/null || true" up
+        && lib.hasInfix "iptables -t nat -F nixos-fw-ygg-masq" up
+        && lib.hasInfix "iptables -A nixos-fw-ygg-fwd -i ygg -s 198.51.100.10/32 -d 203.0.113.0/24 -j ACCEPT -m comment --comment 'ygg ckr client client-a'" up
+        && lib.hasInfix "iptables -A nixos-fw-ygg-fwd -i ygg -s 198.51.100.10/32 -d 192.0.2.0/24 -j ACCEPT -m comment --comment 'ygg ckr client client-a'" up
+        && lib.hasInfix "iptables -A nixos-fw-ygg-fwd -o ygg -d 198.51.100.10/32 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT -m comment --comment 'ygg ckr client client-a'" up
+        && lib.hasInfix "iptables -A nixos-fw-ygg-fwd -i ygg -s 198.51.100.20/32 -d 192.0.2.0/24 -j DROP -m comment --comment 'ygg ckr exit client-a: not into 192.0.2.0/24'" up
+        && lib.hasInfix "iptables -A nixos-fw-ygg-fwd -i ygg -o ygg -s 198.51.100.20/32 -j DROP -m comment --comment 'ygg ckr exit client-a: not back into the mesh'" up
+        && lib.hasInfix "iptables -A nixos-fw-ygg-fwd -i ygg -s 198.51.100.20/32 -j ACCEPT -m comment --comment 'ygg ckr exit client-a'" up
+        && lib.hasInfix "iptables -A nixos-fw-ygg-fwd -o ygg -d 198.51.100.20/32 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT -m comment --comment 'ygg ckr exit client-a'" up
+        && lib.hasInfix "iptables -A nixos-fw-ygg-fwd -o ygg -d 198.51.100.20/32 -j DROP -m comment --comment 'ygg ckr exit client-a: nothing opens a connection towards the namespace'" up
+        && lib.hasInfix "iptables -A nixos-fw-ygg-fwd -i ygg -j DROP -m comment --comment 'ygg: nothing else from the mesh is forwarded'" up
+        && lib.hasInfix "iptables -t nat -A nixos-fw-ygg-masq -s 198.51.100.10/32 -d 203.0.113.0/24 ! -o ygg -j MASQUERADE -m comment --comment 'ygg ckr client client-a'" up
+        && !(lib.hasInfix "-s 198.51.100.10/32 -d 192.0.2.0/24 ! -o ygg -j MASQUERADE" up)
+        && lib.hasInfix "iptables -t nat -A nixos-fw-ygg-masq -s 198.51.100.20/32 ! -o ygg -j MASQUERADE -m comment --comment 'ygg ckr exit client-a'" up
+        && lib.hasInfix "iptables -D FORWARD -j nixos-fw-ygg-fwd 2>/dev/null || true" up
+        && lib.hasInfix "iptables -I FORWARD 1 -j nixos-fw-ygg-fwd" up
+        && lib.hasInfix "iptables -t nat -D POSTROUTING -j nixos-fw-ygg-masq 2>/dev/null || true" up
+        && lib.hasInfix "iptables -t nat -I POSTROUTING 1 -j nixos-fw-ygg-masq" up
+        && lib.hasInfix "iptables -D nixos-fw -i ygg -s 198.51.100.10/32 -j nixos-fw-accept -m comment --comment 'ygg ckr client client-a' 2>/dev/null || true" down
+        && lib.hasInfix "iptables -D FORWARD -j nixos-fw-ygg-fwd 2>/dev/null || true" down
+        && lib.hasInfix "iptables -F nixos-fw-ygg-fwd 2>/dev/null || true" down
+        && lib.hasInfix "iptables -X nixos-fw-ygg-fwd 2>/dev/null || true" down
+        && lib.hasInfix "iptables -t nat -D POSTROUTING -j nixos-fw-ygg-masq 2>/dev/null || true" down
+        && lib.hasInfix "iptables -t nat -F nixos-fw-ygg-masq 2>/dev/null || true" down
+        && lib.hasInfix "iptables -t nat -X nixos-fw-ygg-masq 2>/dev/null || true" down
+      )
+      "${yggCkrGwCfg.networking.firewall.extraCommands}\n---\n${yggCkrGwCfg.networking.firewall.extraStopCommands}"
+    )
+    (check "yggdrasil-ng ckr.gateway: refuses ckr.enable = false" (builtins.any (
+      a: !a.assertion
+    ) yggCkrGwNoCkr.assertions) "ckr.gateway without ckr.enable was accepted")
+    (check "yggdrasil-ng ckr.gateway: refuses masqueradeRanges outside ranges" (builtins.any (
+      a: !a.assertion
+    ) yggCkrGwBadMasq.assertions) "masqueradeRanges outside ranges was accepted")
+    (check "yggdrasil-ng ckr.gateway: refuses nixnet.firewall backend" (builtins.any (
+      a: !a.assertion
+    ) yggCkrGwNixnetFw.assertions) "ckr.gateway with nixnet.firewall was accepted")
+    (check "yggdrasil-ng: evaluates under minimal system-manager stub with default release package" (
+      builtins.all (a: a.assertion) yggSysMgrCfg.assertions
+      && yggSysMgrCfg.nixnet.yggdrasilNg.package.pname == "yggdrasil-ng-corbet"
+      && lib.hasSuffix "/bin/yggdrasil -c /run/yggdrasil-ng/node.toml -l warn" yggSysMgrCfg.systemd.services.yggdrasil-ng.serviceConfig.ExecStart
+    ) yggSysMgrCfg.systemd.services.yggdrasil-ng.serviceConfig.ExecStart)
+    (check "yggdrasil-ng: never writes to system-manager mock networking.firewall" (
+      builtins.all (a: a.assertion) yggSysMgrMockFwCfg.assertions
+      && yggSysMgrMockFwCfg.networking.firewall.allowedTCPPorts == [ ]
+      && yggSysMgrMockFwCfg.networking.firewall.allowedUDPPorts == [ ]
+      && yggSysMgrMockFwCfg.networking.firewall.extraCommands == ""
+    ) (builtins.toJSON yggSysMgrMockFwCfg.networking.firewall))
   ];
 
   allResults =

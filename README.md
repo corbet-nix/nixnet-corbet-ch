@@ -42,6 +42,7 @@ nothing is compiled here.
 | `systemManagerModules.backend` | Native package-name catalogue for foreign distributions. |
 | `systemManagerModules.wireguard` | The WireGuard transit for `system-manager`. |
 | `systemManagerModules.wireless` | The wireless module for `system-manager` (its primary plane). |
+| `systemManagerModules.yggdrasil-ng` | Closed Yggdrasil-ng mesh node for `system-manager` (with default release packages). |
 | `packages.nixnet` / `.default` | `nixnetd` and `nixnetctl`, the released binaries of `cnwk`. |
 | `packages.cygg` | The gateway failover agent, the released binary of `cygg`. |
 | `packages.yggdrasil-ng` | The patched Yggdrasil-ng mesh node and library-mode proxy, the released static binaries of `cygg`. |
@@ -504,10 +505,10 @@ non-empty).
 | Option | Type | Default | Purpose |
 | --- | --- | --- | --- |
 | `nixnet.yggdrasilNg.enable` | boolean | `false` | Run a node of a closed Yggdrasil-ng mesh. |
-| `nixnet.yggdrasilNg.package` | package | `pkgs.yggdrasil-ng`, else an error | The patched Yggdrasil-ng package. |
+| `nixnet.yggdrasilNg.package` | package | `pkgs.callPackage ./pkgs/yggdrasil-ng/package.nix { }` (via `nixosModules.yggdrasil-ng` / `systemManagerModules.yggdrasil-ng`) | The patched Yggdrasil-ng package. |
 | `nixnet.yggdrasilNg.interface` | string | `"ygg"` | TUN interface name. |
 | `nixnet.yggdrasilNg.mtu` | integer 1280-65535 | `65535` | TUN MTU. |
-| `nixnet.yggdrasilNg.listen` | list of strings | `[ ]` | Peer listener URIs; each TCP port is opened on the firewall. |
+| `nixnet.yggdrasilNg.listen` | list of strings | `[ ]` | Peer listener URIs; TCP (`tcp`/`tls`/`ws`/`wss`) and UDP (`quic`) ports are opened on the firewall. |
 | `nixnet.yggdrasilNg.peers` | list of strings | `[ ]` | Static peers to dial. |
 | `nixnet.yggdrasilNg.allowedPublicKeys` | list of strings | `[ ]` | Public keys allowed to peer. |
 | `nixnet.yggdrasilNg.groupPassword` | null or string | `null` | Optional shared session password (stored in the Nix store if set). |
@@ -522,8 +523,11 @@ non-empty).
 | `nixnet.yggdrasilNg.ckr.addresses` | list of strings | `[ ]` | Extra TUN addresses for CKR traffic. |
 | `nixnet.yggdrasilNg.ckr.remoteSubnets` | attribute set of string lists | `{ }` | Remote networks keyed by peer public key. |
 | `nixnet.yggdrasilNg.ckr.installSystemRoutes` | boolean | `true` | Install remote-subnet routes in the system table. |
+| `nixnet.yggdrasilNg.ckr.gateway.enable` | boolean | `false` | Render iptables forwarding and NAT chains for CKR gateway clients (NixOS iptables firewall only). |
+| `nixnet.yggdrasilNg.ckr.gateway.exitExcluded` | list of strings | `[ ]` | IPv4 CIDRs that exit-mode clients must never reach. |
+| `nixnet.yggdrasilNg.ckr.gateway.clients` | list of client submodules | `[ ]` | CKR clients served by this gateway. |
 | `nixnet.yggdrasilNg.failover.enable` | boolean | `false` | Enable cygg gateway failover for routed networks. |
-| `nixnet.yggdrasilNg.failover.package` | package | `pkgs.cygg`, else an error | The cygg package. |
+| `nixnet.yggdrasilNg.failover.package` | package | `pkgs.callPackage ./pkgs/cygg/package.nix { }` (via `nixosModules.yggdrasil-ng` / `systemManagerModules.yggdrasil-ng`) | The cygg package. |
 | `nixnet.yggdrasilNg.failover.sites` | attribute set of site submodules | `{ }` | Sites, their gateways, and their subnets. |
 | `nixnet.yggdrasilNg.failover.intervalSecs` | positive integer | `2` | Seconds between probe rounds. |
 | `nixnet.yggdrasilNg.failover.failures` | positive integer | `3` | Missed rounds before another gateway is chosen. |
@@ -542,6 +546,12 @@ non-empty).
 | `nixnet.yggdrasilNg.access` | list of access submodules | `[ ]` | Inbound allows on the mesh interface; everything else is dropped. |
 | `nixnet.yggdrasilNg.rendered` | attribute set, read-only (internal) | rendered | Plain-data rendering consumed by the checks. |
 
+`nixnet.yggdrasilNg.ckr.gateway.clients[].name` (string, required),
+`.address` (client IPv4 address without prefix length, required), `.ranges`
+(list of destination IPv4 CIDRs, default `[ ]`), `.masqueradeRanges` (subset
+of `ranges` masqueraded when leaving a non-mesh interface, default `[ ]`), and
+`.exitAddress` (null or dedicated exit-namespace IPv4 address without prefix
+length, default `null`).
 `nixnet.yggdrasilNg.failover.sites.<name>.subnets` (list of strings,
 required), `.pathProbe` (null or string, default `null`), and `.gateways`
 (list, required) of `{ name; key; probe; }`, where `.gateways[].name` and
@@ -617,8 +627,10 @@ backend and `networking.networkmanager`/`networking.modemmanager` on NixOS.
 
 The following modules are exported for NixOS only: `netbird-provider`, `bpftune`,
 `qos`, `overlay`, `mesh-gateway`, `netbird-group-reconcile`,
-`netbird-access-model`, `ingress`, and `yggdrasil-ng`. `wireguard`, `wireless`,
-`cloudflared-provider`, and `backend` are exported for both planes.
+`netbird-access-model`, and `ingress`. `wireguard`, `yggdrasil-ng`, `wireless`,
+`cloudflared-provider`, and `backend` are exported for both planes (for
+`yggdrasil-ng`, NixOS-only features such as `ckr.gateway` and `ingestForward`
+are guarded and refused by assertions on `system-manager`).
 
 ## Security
 
