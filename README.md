@@ -16,8 +16,9 @@ a private WireGuard transit, and a closed Yggdrasil-ng mesh.
 
 It is one of the independent `nix*` repositories, each owning one concern
 of a NixOS fleet. `nixnet` covers transport selection and network mechanisms;
-it takes the published releases of `cnwk` (the daemon) and `cygg` (the gateway
-failover agent and our Yggdrasil-ng build); nothing is compiled here.
+it takes the published releases of `cnwk` (the daemon), `cygg` (the gateway
+failover agent and our Yggdrasil-ng build), and `chqz` (`dnsreconcile`);
+nothing is compiled here.
 
 ## Flake outputs
 
@@ -44,6 +45,7 @@ failover agent and our Yggdrasil-ng build); nothing is compiled here.
 | `packages.nixnet` / `.default` | `nixnetd` and `nixnetctl`, the released binaries of `cnwk`. |
 | `packages.cygg` | The gateway failover agent, the released binary of `cygg`. |
 | `packages.yggdrasil-ng` | The patched Yggdrasil-ng mesh node and library-mode proxy, the released static binaries of `cygg`. |
+| `packages.dnsreconcile` | Host-side Cloudflare DNS reconciler, the released static binary of `chqz`. |
 | `lib.svcProxyConfig` | A pure function that renders a split-horizon nginx config and CoreDNS zone. |
 | `checks.<system>.*` | Eval-time checks, behaviour coverage, and VM tests. |
 | `formatter.<system>` | `nixfmt-rfc-style`. |
@@ -302,11 +304,15 @@ Providers never contain core logic. They add list entries to the same
 | `nixnet.ingress.edgeIpVersion` | `4`, `6`, or `auto` | `auto` | Cloudflare edge IP version. |
 | `nixnet.ingress.transportProtocol` | `quic`, `http2`, or `auto` | `auto` | Tunnel transport protocol. |
 | `nixnet.ingress.dnsReconcile.enable` | boolean | `false` | UPSERT DNS records for ingress hostnames. |
+| `nixnet.ingress.dnsReconcile.package` | package | `pkgs.callPackage ./pkgs/dnsreconcile/package.nix { }` (via `nixosModules.ingress`) | The released `dnsreconcile` binary from `corbet-infra/chqz` (never compiled here). |
 | `nixnet.ingress.dnsReconcile.apiTokenFile` | path | `/run/secrets/cloudflared-cf-api-token` | Cloudflare DNS-edit API token file. |
 | `nixnet.ingress.dnsReconcile.zone` | string | required when enabled | Cloudflare zone for the records. |
 | `nixnet.ingress.dnsReconcile.onCalendar` | string | `*:0/15` | systemd `OnCalendar` for the reconcile timer. |
 | `nixnet.ingress.dnsReconcile.foreignTunnels` | list of strings | `[ ]` | CNAME targets owned elsewhere; records pointing at them are left alone. |
 | `nixnet.ingress.dnsReconcile.mgmtRecords` | attribute set of strings | `{ }` | Internal hostname to internal IP, UPSERTed as proxied=false A-records. |
+
+`nixnet-ingress-dns-reconcile` runs the released `dnsreconcile` binary from
+`corbet-infra/chqz` (never compiled here).
 
 `nixnet.ingress.ingress[].hostname` (string, required),
 `nixnet.ingress.ingress[].service` (string, required), and

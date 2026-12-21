@@ -27,6 +27,7 @@
   nixpkgs,
   nixnetModule,
   nixnetPackageFile,
+  dnsreconcilePackageFile,
   cyggPackage ? null,
   meshGatewayModule,
   overlayModule,
@@ -39,6 +40,7 @@ let
   # The minimal-but-complete NixOS baseline every evaluation below needs.
   baseline = {
     _module.args.nixnetPackageFile = nixnetPackageFile;
+    _module.args.dnsreconcilePackageFile = dnsreconcilePackageFile;
     boot.loader.grub.enable = false;
     fileSystems."/" = {
       device = "none";
@@ -366,6 +368,9 @@ let
           apiTokenFile = "/run/secrets/cloudflare-api-token";
           zone = "example.com";
           foreignTunnels = [ "00000000-0000-0000-0000-00000000f0f0.cfargotunnel.com" ];
+          mgmtRecords = {
+            "mgmt.example.com" = "192.0.2.23";
+          };
         };
       };
     }
@@ -538,17 +543,46 @@ let
     )
 
     # one owner per record at run time: a record that points at a foreign tunnel is skipped, never flipped back
-    (check "ingress/dns-reconciler-leaves-foreign-tunnel-records"
+    (check "ingress/dns-reconciler-leaves-foreign-tunnel-records" (
+      let
+        records = builtins.fromJSON overlayCfg.nixnet.ingress.dnsReconcile.recordsJson;
+      in
+      records.foreign == [ "00000000-0000-0000-0000-00000000f0f0.cfargotunnel.com" ]
+    ) "recordsJson: ${overlayCfg.nixnet.ingress.dnsReconcile.recordsJson}")
+
+    (check "ingress/dns-reconciler-runs-dnsreconcile-binary"
       (
         let
-          script = overlayCfg.systemd.services.nixnet-ingress-dns-reconcile.script;
+          svc = overlayCfg.systemd.services.nixnet-ingress-dns-reconcile;
+          execStart = svc.serviceConfig.ExecStart or "";
+          pathStr = lib.concatMapStringsSep ":" toString (svc.path or [ ]);
         in
-        lib.hasInfix "FOREIGN=(" script
-        && lib.hasInfix "00000000-0000-0000-0000-00000000f0f0.cfargotunnel.com" script
-        && lib.hasInfix "FOREIGN-OWNED" script
+        lib.hasInfix "/bin/dnsreconcile" execStart
+        && lib.hasInfix "--records" execStart
+        && lib.hasInfix "--token-file" execStart
+        && lib.hasInfix "/run/secrets/cloudflare-api-token" execStart
+        && lib.hasInfix "--yes" execStart
+        && (svc.script or "") == ""
+        && !(lib.hasInfix "curl" pathStr)
+        && !(lib.hasInfix "jq" pathStr)
       )
-      "script: ${overlayCfg.systemd.services.nixnet-ingress-dns-reconcile.script}"
+      "service: ${builtins.toJSON overlayCfg.systemd.services.nixnet-ingress-dns-reconcile.serviceConfig}"
     )
+
+    (check "ingress/dns-reconciler-records-json-schema" (
+      let
+        records = builtins.fromJSON overlayCfg.nixnet.ingress.dnsReconcile.recordsJson;
+      in
+      records == {
+        zone = "example.com";
+        tunnel = "00000000-0000-0000-0000-000000000001.cfargotunnel.com";
+        foreign = [ "00000000-0000-0000-0000-00000000f0f0.cfargotunnel.com" ];
+        cnames = [ "app.example.com" ];
+        a = {
+          "mgmt.example.com" = "192.0.2.23";
+        };
+      }
+    ) "recordsJson: ${overlayCfg.nixnet.ingress.dnsReconcile.recordsJson}")
   ];
 
   # Source-text checks for the two assertions, rather than reading the
@@ -985,7 +1019,10 @@ let
           address = "192.0.2.11";
           target = "200:bbbb::1";
           allowFrom = [ "10.11.42.0/24" ];
-          fallback = { port = 4319; target = "200:cccc::1"; };
+          fallback = {
+            port = 4319;
+            target = "200:cccc::1";
+          };
         };
       };
     }
@@ -1004,17 +1041,18 @@ let
       };
     }
   ];
-  yggHubR = (evalModules [
-    (moduleDir + "/yggdrasil-ng.nix")
-    {
-      nixnet.yggdrasilNg = {
-        enable = true;
-        package = yggFake;
-        allowedPublicKeys = [ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ];
-        keyBelow = 16;
-      };
-    }
-  ]).nixnet.yggdrasilNg.rendered;
+  yggHubR =
+    (evalModules [
+      (moduleDir + "/yggdrasil-ng.nix")
+      {
+        nixnet.yggdrasilNg = {
+          enable = true;
+          package = yggFake;
+          allowedPublicKeys = [ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ];
+          keyBelow = 16;
+        };
+      }
+    ]).nixnet.yggdrasilNg.rendered;
   yggBadIngest = evalModules [
     (moduleDir + "/yggdrasil-ng.nix")
     {
@@ -1032,35 +1070,68 @@ let
     }
   ];
   yggResults = [
-    (check "yggdrasil-ng: the declared key is part of the unit (a change of it restarts the unit) and rendered" (
-      yggUnit.environment.YGG_EXPECTED_PUBLIC_KEY == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-      && yggR.expectedPublicKey == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-    ) "the declared key is not in the unit environment")
-    (check "yggdrasil-ng: the key prefix range is rendered (a non-hub at least 0x0100, a hub below 0x0010)" (
-      yggR.keyRange == { atLeast = 256; below = 65536; }
-      && yggHubR.keyRange == { atLeast = 0; below = 16; }
-    ) "the key range is not rendered as set")
-    (check "yggdrasil-ng ingestForward: the socket binds the node address only, the target is the mesh address, unbracketed (socket-proxyd splits at the last colon)" (
-      yggCfg.systemd.sockets.yggdrasil-ingest.listenStreams == [ "192.0.2.11:4318" ]
-      && yggR.ingestForward.forwardTo == "200:bbbb::1:4318"
-      && lib.hasSuffix "systemd-socket-proxyd 200:bbbb::1:4318" yggCfg.systemd.services.yggdrasil-ingest.serviceConfig.ExecStart
-    ) "the forwarder does not bind only the node address or targets the wrong address")
-    (check "yggdrasil-ng ingestForward: the firewall admits the pod pools only, to the node address only" (
-      lib.hasInfix "iptables -A nixos-fw -s 10.11.42.0/24 -d 192.0.2.11 -p tcp --dport 4318 -j nixos-fw-accept" yggCfg.networking.firewall.extraCommands
-    ) yggCfg.networking.firewall.extraCommands)
-    (check "yggdrasil-ng ingestForward: without a fallback port no second forwarder exists, and the firewall admits the first port only" (
-      !(yggCfg.systemd.sockets ? yggdrasil-ingest-fallback) && yggR.ingestForward.fallback == { }
-      && !(lib.hasInfix "--dport 4319" yggCfg.networking.firewall.extraCommands)
-    ) "a fallback forwarder exists without a fallback port")
-    (check "yggdrasil-ng ingestForward.fallback: a second socket on the node address and port, forwarding to the fallback target, the same sources admitted" (
-      yggFbCfg.systemd.sockets.yggdrasil-ingest-fallback.listenStreams == [ "192.0.2.11:4319" ]
-      && lib.hasSuffix "systemd-socket-proxyd 200:cccc::1:4318" yggFbCfg.systemd.services.yggdrasil-ingest-fallback.serviceConfig.ExecStart
-      && yggFbCfg.nixnet.yggdrasilNg.rendered.ingestForward.fallback.forwardTo == "200:cccc::1:4318"
-      && lib.hasInfix "iptables -A nixos-fw -s 10.11.42.0/24 -d 192.0.2.11 -p tcp --dport 4319 -j nixos-fw-accept" yggFbCfg.networking.firewall.extraCommands
-      && yggFbCfg.systemd.sockets.yggdrasil-ingest.listenStreams == [ "192.0.2.11:4318" ]
-    ) "the fallback forwarder is not rendered as declared")
+    (check
+      "yggdrasil-ng: the declared key is part of the unit (a change of it restarts the unit) and rendered"
+      (
+        yggUnit.environment.YGG_EXPECTED_PUBLIC_KEY
+        == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        && yggR.expectedPublicKey == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      )
+      "the declared key is not in the unit environment"
+    )
+    (check
+      "yggdrasil-ng: the key prefix range is rendered (a non-hub at least 0x0100, a hub below 0x0010)"
+      (
+        yggR.keyRange == {
+          atLeast = 256;
+          below = 65536;
+        }
+        &&
+          yggHubR.keyRange == {
+            atLeast = 0;
+            below = 16;
+          }
+      )
+      "the key range is not rendered as set"
+    )
+    (check
+      "yggdrasil-ng ingestForward: the socket binds the node address only, the target is the mesh address, unbracketed (socket-proxyd splits at the last colon)"
+      (
+        yggCfg.systemd.sockets.yggdrasil-ingest.listenStreams == [ "192.0.2.11:4318" ]
+        && yggR.ingestForward.forwardTo == "200:bbbb::1:4318"
+        && lib.hasSuffix "systemd-socket-proxyd 200:bbbb::1:4318" yggCfg.systemd.services.yggdrasil-ingest.serviceConfig.ExecStart
+      )
+      "the forwarder does not bind only the node address or targets the wrong address"
+    )
+    (check
+      "yggdrasil-ng ingestForward: the firewall admits the pod pools only, to the node address only"
+      (lib.hasInfix "iptables -A nixos-fw -s 10.11.42.0/24 -d 192.0.2.11 -p tcp --dport 4318 -j nixos-fw-accept" yggCfg.networking.firewall.extraCommands)
+      yggCfg.networking.firewall.extraCommands
+    )
+    (check
+      "yggdrasil-ng ingestForward: without a fallback port no second forwarder exists, and the firewall admits the first port only"
+      (
+        !(yggCfg.systemd.sockets ? yggdrasil-ingest-fallback)
+        && yggR.ingestForward.fallback == { }
+        && !(lib.hasInfix "--dport 4319" yggCfg.networking.firewall.extraCommands)
+      )
+      "a fallback forwarder exists without a fallback port"
+    )
+    (check
+      "yggdrasil-ng ingestForward.fallback: a second socket on the node address and port, forwarding to the fallback target, the same sources admitted"
+      (
+        yggFbCfg.systemd.sockets.yggdrasil-ingest-fallback.listenStreams == [ "192.0.2.11:4319" ]
+        && lib.hasSuffix "systemd-socket-proxyd 200:cccc::1:4318" yggFbCfg.systemd.services.yggdrasil-ingest-fallback.serviceConfig.ExecStart
+        && yggFbCfg.nixnet.yggdrasilNg.rendered.ingestForward.fallback.forwardTo == "200:cccc::1:4318"
+        && lib.hasInfix "iptables -A nixos-fw -s 10.11.42.0/24 -d 192.0.2.11 -p tcp --dport 4319 -j nixos-fw-accept" yggFbCfg.networking.firewall.extraCommands
+        && yggFbCfg.systemd.sockets.yggdrasil-ingest.listenStreams == [ "192.0.2.11:4318" ]
+      )
+      "the fallback forwarder is not rendered as declared"
+    )
     (check "yggdrasil-ng ingestForward: a wildcard bind address is refused by an assertion" (
-      builtins.any (a: !a.assertion) yggBadIngest.assertions
+      builtins.any
+      (a: !a.assertion)
+      yggBadIngest.assertions
     ) "a wildcard bind address was accepted")
     (check "yggdrasil-ng: CPUWeight 10000, always restarted" (
       yggUnit.serviceConfig.CPUWeight == 10000 && yggUnit.serviceConfig.Restart == "always"
@@ -1068,25 +1139,36 @@ let
     (check "yggdrasil-ng: TCP_NOTSENT_LOWAT 16384 in the environment" (
       yggUnit.environment.YGG_NOTSENT_LOWAT == "16384"
     ) (builtins.toJSON yggUnit.environment))
-    (check "yggdrasil-ng: closed mesh (top-level empty multicast list, admin on a unix socket only, the allowed key)" (
-      yggDeclared.multicast_interfaces == [ ]
-      && yggDeclared.admin_listen == "unix:///run/yggdrasil-ng/admin.sock"
-      && yggDeclared.allowed_public_keys == [ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ]
-      && yggDeclared.if_mtu == 65535
-    ) (builtins.toJSON yggDeclared))
+    (check
+      "yggdrasil-ng: closed mesh (top-level empty multicast list, admin on a unix socket only, the allowed key)"
+      (
+        yggDeclared.multicast_interfaces == [ ]
+        && yggDeclared.admin_listen == "unix:///run/yggdrasil-ng/admin.sock"
+        &&
+          yggDeclared.allowed_public_keys
+          == [ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ]
+        && yggDeclared.if_mtu == 65535
+      )
+      (builtins.toJSON yggDeclared)
+    )
     (check "yggdrasil-ng: the private key never enters the declared config" (
       !(yggDeclared ? private_key)
     ) "private_key found in the store config")
-    (check "yggdrasil-ng: inbound allows render as source-filtered ip6tables rules, the listener port is opened" (
-      lib.hasInfix "ip6tables -A nixos-fw -i ygg -s 2001:db8:1111:2222:3333:4444:5555:6666/128 -p tcp --dport 4318 -j nixos-fw-accept" yggCfg.networking.firewall.extraCommands
-      && builtins.elem 5351 yggCfg.networking.firewall.allowedTCPPorts
-    ) yggCfg.networking.firewall.extraCommands)
-    (check "yggdrasil-ng: per-peer route MTU with the matching MSS" (
-      lib.hasInfix "route replace 200:aaaa::1/128 dev ygg mtu 1400 advmss 1340" yggRoutes
-    ) yggRoutes)
-    (check "yggdrasil-ng: peers without allowedPublicKeys are refused by an assertion" (
-      builtins.any (a: !a.assertion) yggBad.assertions
-    ) "the open-mesh configuration was accepted")
+    (check
+      "yggdrasil-ng: inbound allows render as source-filtered ip6tables rules, the listener port is opened"
+      (
+        lib.hasInfix "ip6tables -A nixos-fw -i ygg -s 2001:db8:1111:2222:3333:4444:5555:6666/128 -p tcp --dport 4318 -j nixos-fw-accept" yggCfg.networking.firewall.extraCommands
+        && builtins.elem 5351 yggCfg.networking.firewall.allowedTCPPorts
+      )
+      yggCfg.networking.firewall.extraCommands
+    )
+    (check "yggdrasil-ng: per-peer route MTU with the matching MSS"
+      (lib.hasInfix "route replace 200:aaaa::1/128 dev ygg mtu 1400 advmss 1340" yggRoutes)
+      yggRoutes
+    )
+    (check "yggdrasil-ng: peers without allowedPublicKeys are refused by an assertion" (builtins.any (
+      a: !a.assertion
+    ) yggBad.assertions) "the open-mesh configuration was accepted")
   ];
 
   allResults =
@@ -1128,7 +1210,15 @@ let
         touch $out
       '';
 
-  vm = import ./vm { inherit pkgs nixpkgs moduleDir nixnetPackageFile cyggPackage; };
+  vm = import ./vm {
+    inherit
+      pkgs
+      nixpkgs
+      moduleDir
+      nixnetPackageFile
+      cyggPackage
+      ;
+  };
 in
 {
   eval-checks = evalChecks;

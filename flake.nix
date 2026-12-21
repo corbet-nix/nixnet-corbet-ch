@@ -72,7 +72,10 @@
       nixosModules.mesh-gateway = ./modules/mesh-gateway.nix;
       nixosModules.netbird-group-reconcile = ./modules/netbird-group-reconcile.nix;
       nixosModules.netbird-access-model = ./modules/netbird-access-model.nix;
-      nixosModules.ingress = ./modules/ingress.nix;
+      nixosModules.ingress = {
+        imports = [ ./modules/ingress.nix ];
+        _module.args.dnsreconcilePackageFile = ./pkgs/dnsreconcile/package.nix;
+      };
 
       # Authenticated private dual-stack transit. This transports both address
       # families over WireGuard; it never performs address translation.
@@ -110,7 +113,7 @@
       # packages; this module writes the profiles and the ranking.
       systemManagerModules.wireless = ./modules/wireless.nix;
 
-      # The packages are the published releases of cnwk and cygg (static x86_64 Linux binaries), fetched by version and checksum.
+      # The packages are the published releases of cnwk, cygg, and dnsreconcile from chqz (static x86_64 Linux binaries), fetched by version and checksum.
       packages = releaseSystems (system: {
         nixnet = (pkgsFor system).callPackage ./pkgs/nixnet/package.nix { };
         default = self.packages.${system}.nixnet;
@@ -118,6 +121,8 @@
         cygg = (pkgsFor system).callPackage ./pkgs/cygg/package.nix { };
         # The Yggdrasil-ng mesh router and library-mode proxy (our patched build); static, so it also runs on a host with an old glibc and no Nix.
         yggdrasil-ng = (pkgsFor system).callPackage ./pkgs/yggdrasil-ng/package.nix { };
+        # Host-side Cloudflare DNS reconciler (published release from corbet-infra/chqz).
+        dnsreconcile = (pkgsFor system).callPackage ./pkgs/dnsreconcile/package.nix { };
       });
 
       # Pure functions, not NixOS modules -- called from a consumer's own
@@ -146,6 +151,7 @@
           nixpkgs = nixpkgs.outPath;
           nixnetModule = ./modules/core.nix;
           nixnetPackageFile = ./pkgs/nixnet/package.nix;
+          dnsreconcilePackageFile = ./pkgs/dnsreconcile/package.nix;
           cyggPackage = self.packages.${system}.cygg;
           meshGatewayModule = ./modules/mesh-gateway.nix;
           overlayModule = ./modules/overlay.nix;
