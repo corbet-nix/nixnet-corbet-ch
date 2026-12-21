@@ -98,6 +98,11 @@
       # Generic netlink job dispatcher wrapping a caller-supplied netevents binary.
       nixosModules.net-events = ./modules/net-events.nix;
 
+      # NixOS-only: atomic per-table reload of the iptables
+      # `networking.firewall` backend via a caller-supplied fwreload
+      # package; a no-op on the nftables backend.
+      nixosModules.firewall-atomic-reload = ./modules/firewall-atomic-reload.nix;
+
       # ---------------------------------------------------------------
       # Same files, rendered onto system-manager's smaller option surface
       # instead of a real NixOS rebuild (see the README's "Non-NixOS hosts

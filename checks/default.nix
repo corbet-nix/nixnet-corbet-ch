@@ -1646,6 +1646,122 @@ let
     ) "system-manager wantedBy: ${builtins.toJSON netEventsSysMgrCfg.nixnet.netEvents.wantedBy}")
   ];
 
+  # ---- nixnet.firewallAtomicReload: atomic iptables reload wiring.
+  # The fwreload package is a stand-in: nothing here executes it; these
+  # checks pin the rendered unit wiring and the per-family stock reload
+  # script the unit falls back to.
+  fwreloadFake =
+    pkgs.runCommand "fwreload-stand-in" { }
+      "mkdir -p $out/bin; printf '#!/bin/sh\\nexit 0\\n' > $out/bin/fwreload; chmod +x $out/bin/fwreload";
+  firewallAtomicReloadEval =
+    extra:
+    evalModules [
+      (moduleDir + "/firewall-atomic-reload.nix")
+      extra
+    ];
+  firewallAtomicReloadActive = firewallAtomicReloadEval {
+    nixnet.firewallAtomicReload = {
+      enable = true;
+      package = fwreloadFake;
+    };
+    networking = {
+      firewall.enable = true;
+      nftables.enable = false;
+      enableIPv6 = true;
+    };
+  };
+  firewallAtomicReloadActiveV4 = firewallAtomicReloadEval {
+    nixnet.firewallAtomicReload = {
+      enable = true;
+      package = fwreloadFake;
+    };
+    networking = {
+      firewall.enable = true;
+      nftables.enable = false;
+      enableIPv6 = false;
+    };
+  };
+  firewallAtomicReloadNftables = firewallAtomicReloadEval {
+    nixnet.firewallAtomicReload = {
+      enable = true;
+      package = fwreloadFake;
+    };
+    networking = {
+      firewall.enable = true;
+      nftables.enable = true;
+    };
+  };
+  firewallAtomicReloadDisabled = firewallAtomicReloadEval { };
+  firewallSvc = firewallAtomicReloadActive.systemd.services.firewall;
+  firewallSvcV4 = firewallAtomicReloadActiveV4.systemd.services.firewall;
+  fwEnv = firewallSvc.environment or { };
+  firewallAtomicReloadResults = [
+    (check "firewall-atomic-reload/active-renders"
+      (
+        firewallAtomicReloadActive.nixnet.firewallAtomicReload.rendered.active == true
+        && firewallAtomicReloadActive.nixnet.firewallAtomicReload.rendered.enableIPv6 == true
+        && lib.hasPrefix "@${fwreloadFake}/bin/fwreload firewall-reload " (
+          firewallSvc.serviceConfig.ExecReload or ""
+        )
+      )
+      "rendered: ${builtins.toJSON firewallAtomicReloadActive.nixnet.firewallAtomicReload.rendered}, ExecReload: ${
+        builtins.toJSON (firewallSvc.serviceConfig.ExecReload or null)
+      }"
+    )
+
+    (check "firewall-atomic-reload/active-environment-and-path" (
+      lib.hasSuffix "/bin/iptables-save" (fwEnv.IPTABLES_SAVE or "")
+      && lib.hasSuffix "/bin/ip6tables-save" (fwEnv.IP6TABLES_SAVE or "")
+      && lib.hasSuffix "/bin/iptables-restore" (fwEnv.IPTABLES_RESTORE or "")
+      && lib.hasSuffix "/bin/ip6tables-restore" (fwEnv.IP6TABLES_RESTORE or "")
+      && lib.hasSuffix "/bin/unshare" (fwEnv.UNSHARE or "")
+      && lib.hasSuffix "/bin/systemctl" (fwEnv.SYSTEMCTL or "")
+      && lib.elem pkgs.util-linux (firewallSvc.path or [ ])
+      && !(lib.elem pkgs.gawk (firewallSvc.path or [ ]))
+    ) "environment: ${builtins.toJSON fwEnv}, path: ${builtins.toJSON (firewallSvc.path or null)}")
+
+    (check "firewall-atomic-reload/active-ipv4-only"
+      (
+        firewallAtomicReloadActiveV4.nixnet.firewallAtomicReload.rendered.active == true
+        && firewallAtomicReloadActiveV4.nixnet.firewallAtomicReload.rendered.enableIPv6 == false
+        && lib.hasPrefix "@${fwreloadFake}/bin/fwreload firewall-reload " (
+          firewallSvcV4.serviceConfig.ExecReload or ""
+        )
+      )
+      "rendered: ${builtins.toJSON firewallAtomicReloadActiveV4.nixnet.firewallAtomicReload.rendered}, ExecReload: ${
+        builtins.toJSON (firewallSvcV4.serviceConfig.ExecReload or null)
+      }"
+    )
+
+    (check "firewall-atomic-reload/inactive-on-nftables"
+      (
+        firewallAtomicReloadNftables.nixnet.firewallAtomicReload.rendered.active == false
+        && !(lib.hasInfix "fwreload" (
+          firewallAtomicReloadNftables.systemd.services.firewall.serviceConfig.ExecReload or ""
+        ))
+      )
+      "rendered: ${builtins.toJSON firewallAtomicReloadNftables.nixnet.firewallAtomicReload.rendered}, ExecReload: ${
+        builtins.toJSON (
+          firewallAtomicReloadNftables.systemd.services.firewall.serviceConfig.ExecReload or null
+        )
+      }"
+    )
+
+    (check "firewall-atomic-reload/inactive-when-disabled-without-package"
+      (
+        firewallAtomicReloadDisabled.nixnet.firewallAtomicReload.rendered.active == false
+        && !(lib.hasInfix "fwreload" (
+          firewallAtomicReloadDisabled.systemd.services.firewall.serviceConfig.ExecReload or ""
+        ))
+      )
+      "rendered: ${builtins.toJSON firewallAtomicReloadDisabled.nixnet.firewallAtomicReload.rendered}, ExecReload: ${
+        builtins.toJSON (
+          firewallAtomicReloadDisabled.systemd.services.firewall.serviceConfig.ExecReload or null
+        )
+      }"
+    )
+  ];
+
   allResults =
     kernelModuleResults
     ++ results
@@ -1658,7 +1774,8 @@ let
     ++ firewallResults
     ++ qosResults
     ++ yggResults
-    ++ netEventsResults;
+    ++ netEventsResults
+    ++ firewallAtomicReloadResults;
 
   failed = builtins.filter (r: !r.ok) allResults;
 

@@ -38,6 +38,7 @@ nothing is compiled here.
 | `nixosModules.yggdrasil-ng` | Closed Yggdrasil-ng mesh node. |
 | `nixosModules.wireless` | Radios, Wi-Fi networks, route metrics and power policy. |
 | `nixosModules.net-events` | Generic netlink event dispatcher wrapping a caller-supplied `netevents` binary. |
+| `nixosModules.firewall-atomic-reload` | Atomic per-table reload of the NixOS iptables firewall via a caller-supplied `fwreload` package (NixOS-only; no-op on the nftables backend). |
 | `systemManagerModules.core` / `.default` | The same core engine for `system-manager`. |
 | `systemManagerModules.cloudflared-provider` | The cloudflared watchdog for `system-manager`. |
 | `systemManagerModules.backend` | Native package-name catalogue for foreign distributions. |
@@ -462,6 +463,14 @@ default `null`), and `.markMask` (32-bit integer, default `4294967295`).
 label when null, shape when set) and `.vxlanPort` (null or port, default
 `null`).
 
+### `nixnet.firewallAtomicReload` (`modules/firewall-atomic-reload.nix`, NixOS only)
+
+| Option | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `nixnet.firewallAtomicReload.enable` | boolean | `false` | Replace the stock iptables firewall reload with per-table atomic `iptables-restore --noflush` transactions via `fwreload`, falling back to the stock reload on structural changes. Active only when `networking.firewall.enable && !networking.nftables.enable`; otherwise a clean no-op. |
+| `nixnet.firewallAtomicReload.package` | package | required when active | Caller-supplied package providing `bin/fwreload`; this module fetches nothing. |
+| `nixnet.firewallAtomicReload.rendered` | attribute set, read-only (internal) | rendered | Plain-data rendering (`active`, `enableIPv6`) consumed by the checks; safe to read while disabled. |
+
 ### `nixnet.wireless` (`modules/wireless.nix`)
 
 | Option | Type | Default | Purpose |
@@ -660,7 +669,7 @@ backend and `networking.networkmanager`/`networking.modemmanager` on NixOS.
 
 The following modules are exported for NixOS only: `netbird-provider`, `bpftune`,
 `qos`, `overlay`, `mesh-gateway`, `netbird-group-reconcile`,
-`netbird-access-model`, and `ingress`. `wireguard`, `yggdrasil-ng`, `wireless`,
+`netbird-access-model`, `ingress`, and `firewall-atomic-reload`. `wireguard`, `yggdrasil-ng`, `wireless`,
 `net-events`, `cloudflared-provider`, and `backend` are exported for both planes
 (for `yggdrasil-ng`, NixOS-only features such as `ckr.gateway` and
 `ingestForward` are guarded and refused by assertions on `system-manager`; for
