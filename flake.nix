@@ -4,7 +4,7 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    # The code of nixnet (nixnetd, nixnetctl) lives in cnwk, the gateway failover agent and our Yggdrasil-ng build in cygg; this repository
+    # The code of nixnet (nixnetd, nixnetctl) lives in corbet-infra/chqt (cnwk/); the gateway failover agent and our Yggdrasil-ng build live there too (cygg/); dnsreconcile lives in corbet-infra/chqz. This repository
     # declares how they are configured and run. It takes their published releases (pkgs/): nothing is compiled here.
   };
 
@@ -132,7 +132,7 @@
       };
       systemManagerModules.net-events = ./modules/net-events.nix;
 
-      # The packages are the published releases of cnwk, cygg, and dnsreconcile from chqz (static x86_64 Linux binaries), fetched by version and checksum.
+      # The packages are the published releases of cnwk and cygg from corbet-infra/chqt, and dnsreconcile from corbet-infra/chqz (static x86_64 Linux binaries), fetched by version and checksum.
       packages = releaseSystems (system: {
         nixnet = (pkgsFor system).callPackage ./pkgs/nixnet/package.nix { };
         default = self.packages.${system}.nixnet;

@@ -2,7 +2,7 @@
 
 `nixnet` is a NixOS and `system-manager` module set for declarative network
 management. Its core is a resident daemon (`nixnetd`, the released binary of
-`cnwk`) that health-checks several candidate transports, ranks them by
+`cnwk/` in `corbet-infra/chqt`) that health-checks several candidate transports, ranks them by
 priority, damps winner changes with hysteresis, and publishes one winner:
 remote peers into a managed block of `/etc/hosts`, local uplinks as kernel
 route metrics. Providers such as `netbird-provider` contribute transports into
@@ -16,8 +16,9 @@ a private WireGuard transit, and a closed Yggdrasil-ng mesh.
 
 It is one of the independent `nix*` repositories, each owning one concern
 of a NixOS fleet. `nixnet` covers transport selection and network mechanisms;
-it takes the published releases of `cnwk` (the daemon), `cygg` (the gateway
-failover agent and our Yggdrasil-ng build), and `chqz` (`dnsreconcile`);
+it takes the published releases of `cnwk/` and `cygg/` in
+`corbet-infra/chqt` (the daemon, the gateway failover agent and our
+Yggdrasil-ng build) and `corbet-infra/chqz` (`dnsreconcile`);
 nothing is compiled here.
 
 ## Flake outputs
@@ -62,7 +63,7 @@ nothing is compiled here.
 
 ```nix
 {
-  inputs.nixnet.url = "git+https://git.corbet.ch/corbet-nix/nixnet-corbet-ch.git?allRefs=1";
+  inputs.nixnet.url = "git+https://git.corbet.ch/corbet-nix/nixnet-corbet-ch.git";
 }
 # host configuration.nix:
 { config, inputs, ... }:
@@ -630,7 +631,7 @@ Import `systemManagerModules.core` on a non-NixOS Linux host managed by
 
 ```nix
 {
-  inputs.nixnet.url = "git+https://git.corbet.ch/corbet-nix/nixnet-corbet-ch.git?allRefs=1";
+  inputs.nixnet.url = "git+https://git.corbet.ch/corbet-nix/nixnet-corbet-ch.git";
 }
 { inputs, ... }:
 {
@@ -697,11 +698,13 @@ activation. A path under `/nix/store` is an evaluation error.
 
 ## The packages
 
-Nothing is compiled in this repository. The daemon code lives in the separate
-`cnwk` repository and our Yggdrasil-ng build and the failover agent in `cygg`;
-each publishes static x86_64 Linux binaries as a release. `pkgs/nixnet`,
-`pkgs/cygg` and `pkgs/yggdrasil-ng` fetch them by version and checksum (change
-`version` and the hashes together to move to a new release):
+Nothing is compiled in this repository. `cnwk` (`nixnetd`/`nixnetctl`) and
+`cygg` (`cygg` and our Yggdrasil-ng build) live as `cnwk/` and `cygg/` in
+`corbet-infra/chqt`, and `dnsreconcile` lives in `corbet-infra/chqz`; each
+publishes static x86_64 Linux binaries as a release. `pkgs/nixnet`,
+`pkgs/cygg`, `pkgs/yggdrasil-ng` and `pkgs/dnsreconcile` fetch them by
+version and checksum (change `version` and the hashes together to move to
+a new release):
 
 ```sh
 nix build .#nixnet
@@ -754,16 +757,20 @@ nix-instantiate --eval --strict experiments/render-check.nix -A ok
 ```
 
 CI selects and runs these checks through the ccid runner described in
-`.ci/README.md`; the Rust unit tests for the daemon itself run in `cnwk`.
+`.ci/README.md`; the Rust unit tests for the daemon itself run in
+`corbet-infra/chqt` (`cnwk/`).
 
 ## Relationship to sibling repositories
 
 Releases this repository takes:
 
-- `cnwk` — the daemon (`nixnetd`/`nixnetctl`); this repository supplies its
-  configuration and systemd units.
-- `cygg` — the gateway failover agent used by `nixnet.yggdrasilNg.failover`,
-  and our Yggdrasil-ng build (the patches live there).
+- `corbet-infra/chqt` (`cnwk/`) — the daemon (`nixnetd`/`nixnetctl`); this
+  repository supplies its configuration and systemd units.
+- `corbet-infra/chqt` (`cygg/`) — the gateway failover agent used by
+  `nixnet.yggdrasilNg.failover`, and our Yggdrasil-ng build (the patches
+  live there).
+- `corbet-infra/chqz` — the `dnsreconcile` release consumed by the ingress
+  module.
 
 No sibling `nix*` repository lists this repository as a flake input. Consumers
 import it directly through its `nixosModules`, `systemManagerModules`,

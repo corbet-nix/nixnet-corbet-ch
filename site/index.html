@@ -221,8 +221,9 @@ every ordinary NSS files-then-dns lookup</code></pre>
       <strong>v0.1 &mdash; running in production.</strong> The winner-selection
       and hysteresis engine, all four probe methods, both publish backends and
       the <code>sd_notify</code> watchdog integration are implemented for real,
-      not stubbed; the test suite runs in-derivation on every
-      <code>nix build</code>, and an eval-time check suite guards the module
+      not stubbed; <code>nix build</code> fetches verified release binaries
+      by version and checksum and compiles nothing in this repository, and
+      the <code>eval-checks</code> suite plus VM tests guard the module
       surface. It runs day to day across several hosts, on both the NixOS and
       the <code>system-manager</code> backend.
     </p>
@@ -273,11 +274,11 @@ nixnet.enable = true;</code></pre>
 nixnet.enable = true;</code></pre>
       </div>
       <div class="install-method">
-        <h3>From source</h3>
-        <p>The daemon is a single Rust crate with two binaries; the modules are plain Nix. <code>Cargo.lock</code> is committed, so both build paths work fully offline.</p>
-        <pre><code>git clone https://github.com/corbet-nix/nixnet-corbet-ch
-cd nixnet-corbet-ch
-nix build .#nixnet   # or: cargo build --release</code></pre>
+        <h3>Release packages</h3>
+        <p>Nothing is compiled in this repository. <code>nixnet</code> fetches published static Linux binaries by version and checksum &mdash; <code>nixnetd</code>/<code>nixnetctl</code> from <code>corbet-infra/chqt</code> (<code>cnwk/</code>), <code>cygg</code> and patched <code>yggdrasil-ng</code> from <code>corbet-infra/chqt</code> (<code>cygg/</code>), and <code>dnsreconcile</code> from <code>corbet-infra/chqz</code>.</p>
+        <pre><code>nix build .#nixnet
+nix build .#cygg .#yggdrasil-ng
+nix build .#dnsreconcile .#stunnel-image</code></pre>
       </div>
     </div>
   </div>
@@ -323,10 +324,10 @@ nix build .#nixnet   # or: cargo build --release</code></pre>
       <a href="https://github.com/corbet-nix/nixnet-corbet-ch/blob/main/docs/providers.md">Docs</a>
       <a href="https://github.com/corbet-nix/nixnet-corbet-ch">Source</a>
       <a href="https://github.com/corbet-nix/nixnet-corbet-ch/issues">Issues</a>
-      <a href="https://github.com/corbet-nix/nixnet-corbet-ch/blob/main/LICENSE">License</a>
+      <a href="https://github.com/corbet-nix/nixnet-corbet-ch/blob/main/LICENSE-MIT">License</a>
     </div>
     <p>
-      <a href="https://github.com/corbet-nix/nixnet-corbet-ch/blob/main/LICENSE">MIT licensed</a> &middot;
+      <a href="https://github.com/corbet-nix/nixnet-corbet-ch/blob/main/LICENSE-MIT">MIT OR Apache-2.0</a> &middot;
       <a href="https://github.com/corbet-nix">corbet-nix</a>
     </p>
   </div>
