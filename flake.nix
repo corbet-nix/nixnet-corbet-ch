@@ -133,6 +133,8 @@
         yggdrasil-ng = (pkgsFor system).callPackage ./pkgs/yggdrasil-ng/package.nix { };
         # Host-side Cloudflare DNS reconciler (published release from corbet-infra/chqz).
         dnsreconcile = (pkgsFor system).callPackage ./pkgs/dnsreconcile/package.nix { };
+        # Minimal non-root OCI image for TLS tunnels (upstream stunnel + cacert).
+        stunnel-image = self.lib.stunnelImage { pkgs = pkgsFor system; };
       });
 
       # Pure functions, not NixOS modules -- called from a consumer's own
@@ -140,6 +142,7 @@
       # itself is consumed. See lib/svc-proxy-config.nix's own header for
       # the full contract.
       lib.svcProxyConfig = import ./lib/svc-proxy-config.nix;
+      lib.stunnelImage = import ./lib/stunnel-image.nix;
 
       # Two kinds of check, both in ./checks: eval-time assertions on
       # rendered module values, and VM tests (./checks/vm) that boot
@@ -165,6 +168,7 @@
           yggdrasilNgPackageFile = ./pkgs/yggdrasil-ng/package.nix;
           cyggPackageFile = ./pkgs/cygg/package.nix;
           cyggPackage = self.packages.${system}.cygg;
+          stunnelImage = self.lib.stunnelImage;
           meshGatewayModule = ./modules/mesh-gateway.nix;
           overlayModule = ./modules/overlay.nix;
           # The directory, not one path per module: the VM tests declare

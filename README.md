@@ -47,7 +47,10 @@ nothing is compiled here.
 | `packages.cygg` | The gateway failover agent, the released binary of `cygg`. |
 | `packages.yggdrasil-ng` | The patched Yggdrasil-ng mesh node and library-mode proxy, the released static binaries of `cygg`. |
 | `packages.dnsreconcile` | Host-side Cloudflare DNS reconciler, the released static binary of `chqz`. |
+| `packages.stunnel-image` | Minimal non-root OCI image for TLS tunnels (upstream stunnel + cacert). |
 | `lib.svcProxyConfig` | A pure function that renders a split-horizon nginx config and CoreDNS zone. |
+| `lib.stunnelImage` | A pure function that builds the minimal non-root stunnel OCI image. |
+| `checks.<system>.stunnel-image` | Build-time check of the rendered stunnel OCI tarball (manifest, config, and layers). |
 | `checks.<system>.*` | Eval-time checks, behaviour coverage, and VM tests. |
 | `formatter.<system>` | `nixfmt-rfc-style`. |
 
@@ -579,6 +582,20 @@ Service fields: `backend` (host:port), `public`, `nb`, `internal`, `l4`, `httpUi
 returns `nginxConf`, `corednsConfig`, `httpNames`, and `l4Names`. HTTP membership
 is explicit on any of `internal`, `public`, or `nb`; an L4 service without
 `httpUi` resolves directly to its own ClusterIP.
+
+### `lib.stunnelImage`
+
+`inputs.nixnet.lib.stunnelImage` is a pure function, not a module. It takes:
+
+| Argument | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `pkgs` | nixpkgs package set | required | Used for `dockerTools`, `stunnel`, and `cacert`. |
+| `name` | string | `"nixnet/stunnel"` | OCI image repository name. |
+| `tag` | string | `pkgs.stunnel.version` | OCI image tag. |
+
+It builds a minimal non-root (`65534:65534`) layered OCI image whose
+`Entrypoint` is `[ "${pkgs.stunnel}/bin/stunnel" ]` and whose rootfs contains
+`pkgs.cacert`.
 
 ## Non-NixOS hosts (`system-manager`)
 

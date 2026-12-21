@@ -31,6 +31,7 @@
   yggdrasilNgPackageFile ? null,
   cyggPackageFile ? null,
   cyggPackage ? null,
+  stunnelImage ? import ../lib/stunnel-image.nix,
   meshGatewayModule,
   overlayModule,
   moduleDir,
@@ -187,6 +188,19 @@ let
     (check "nixnetd/state-directory-preserves-nested-path" (
       (nixnetdService.StateDirectory or null) == "nixnet/nested-state"
     ) "serviceConfig.StateDirectory: ${builtins.toJSON (nixnetdService.StateDirectory or null)}")
+
+    (check "stunnel-image/default-image-name-and-tag" (
+      (stunnelImage { inherit pkgs; }).imageName == "nixnet/stunnel"
+      && (stunnelImage { inherit pkgs; }).imageTag == pkgs.stunnel.version
+    ) "default stunnel image name/tag do not match nixnet/stunnel:${pkgs.stunnel.version}")
+
+    (check "stunnel-image/custom-image-name-overrides" (
+      (stunnelImage {
+        inherit pkgs;
+        name = "example/stunnel";
+        tag = "1.0";
+      }).imageName == "example/stunnel"
+    ) "custom stunnel image name does not override the default")
 
   ];
 
@@ -1555,6 +1569,8 @@ let
 in
 {
   eval-checks = evalChecks;
+
+  stunnel-image = import ./stunnel-image.nix { inherit pkgs stunnelImage; };
 
   # TEST-1: the id sets on both sides of the contract, compared. Fed the
   # behaviour ids the VM tests actually claim, so a test that is deleted or
