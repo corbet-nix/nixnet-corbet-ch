@@ -95,6 +95,9 @@
       # activation from a runtime path -- never from the store.
       nixosModules.wireless = ./modules/wireless.nix;
 
+      # Generic netlink job dispatcher wrapping a caller-supplied netevents binary.
+      nixosModules.net-events = ./modules/net-events.nix;
+
       # ---------------------------------------------------------------
       # Same files, rendered onto system-manager's smaller option surface
       # instead of a real NixOS rebuild (see the README's "Non-NixOS hosts
@@ -122,6 +125,7 @@
         _module.args.yggdrasilNgPackageFile = ./pkgs/yggdrasil-ng/package.nix;
         _module.args.cyggPackageFile = ./pkgs/cygg/package.nix;
       };
+      systemManagerModules.net-events = ./modules/net-events.nix;
 
       # The packages are the published releases of cnwk, cygg, and dnsreconcile from chqz (static x86_64 Linux binaries), fetched by version and checksum.
       packages = releaseSystems (system: {

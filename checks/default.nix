@@ -1518,6 +1518,134 @@ let
     ) (builtins.toJSON yggSysMgrMockFwCfg.networking.firewall))
   ];
 
+  # ---- nixnet.netEvents: what the module renders on NixOS and system-manager.
+  neteventsFake = pkgs.runCommand "netevents-stand-in" { } ''
+    mkdir -p $out/bin
+    printf '#!/bin/sh\nexit 0\n' > $out/bin/netevents
+    chmod +x $out/bin/netevents
+  '';
+  netEventsDisabledCfg = evalModules [ (moduleDir + "/net-events.nix") ];
+  netEventsEmptyJobsCfg = evalModules [
+    (moduleDir + "/net-events.nix")
+    {
+      nixnet.netEvents = {
+        enable = true;
+        package = neteventsFake;
+        jobs = { };
+      };
+    }
+  ];
+  netEventsCfg = evalModules [
+    (moduleDir + "/net-events.nix")
+    {
+      nixnet.netEvents = {
+        enable = true;
+        package = neteventsFake;
+        serviceName = "custom-net-events";
+        afterUnits = [ "example-undo.service" ];
+        ignoreDevices = [ "wg0" ];
+        jobs = {
+          "example-routes.service" = [
+            "link wg0"
+            "uplink-addr"
+          ];
+        };
+      };
+    }
+  ];
+  netEventsBadNameCfg = evalModules [
+    (moduleDir + "/net-events.nix")
+    {
+      nixnet.netEvents = {
+        enable = true;
+        package = neteventsFake;
+        serviceName = "bad.service";
+      };
+    }
+  ];
+  netEventsBadPatternCfg = evalModules [
+    (moduleDir + "/net-events.nix")
+    {
+      nixnet.netEvents = {
+        enable = true;
+        package = neteventsFake;
+        jobs."example-routes.service" = [ "" ];
+      };
+    }
+  ];
+  netEventsSysMgrCfg =
+    (lib.evalModules {
+      modules = [
+        (moduleDir + "/net-events.nix")
+        {
+          options = {
+            system-manager.allowAnyDistro = lib.mkOption {
+              type = lib.types.bool;
+              default = true;
+            };
+            systemd.services = lib.mkOption {
+              type = lib.types.attrsOf lib.types.anything;
+              default = { };
+            };
+            assertions = lib.mkOption {
+              type = lib.types.listOf lib.types.anything;
+              default = [ ];
+            };
+          };
+          config = {
+            _module.args = {
+              inherit pkgs;
+            };
+            nixnet.netEvents = {
+              enable = true;
+              package = neteventsFake;
+              jobs."example-routes.service" = [ "uplink-addr" ];
+            };
+          };
+        }
+      ];
+    }).config;
+  netEventsSvc = netEventsCfg.systemd.services.custom-net-events;
+  netEventsResults = [
+    (check "net-events/disabled-without-package-defines-no-service" (
+      !(netEventsDisabledCfg.systemd.services ? nixnet-net-events)
+    ) "unexpected nixnet-net-events service when disabled")
+    (check "net-events/empty-jobs-exposes-until-current-only" (
+      lib.hasSuffix "/bin/nixnet-net-events-until-current" netEventsEmptyJobsCfg.nixnet.netEvents.untilCurrent
+      && !(netEventsEmptyJobsCfg.systemd.services ? nixnet-net-events)
+      && netEventsEmptyJobsCfg.nixnet.netEvents.rendered.active == false
+    ) "empty jobs did not suppress the listener service or omitted untilCurrent")
+    (check "net-events/custom-config-renders-service-and-patterns"
+      (
+        (netEventsSvc.serviceConfig.Type or null) == "simple"
+        && (netEventsSvc.serviceConfig.Restart or null) == "always"
+        && netEventsSvc.after == [ "example-undo.service" ]
+        && netEventsSvc.wantedBy == [ "multi-user.target" ]
+        && (netEventsSvc.environment or { }) ? NET_EVENTS_PATTERNS
+        && netEventsSvc.environment.NET_EVENTS_PATTERNS != ""
+        && lib.hasSuffix "/bin/custom-net-events run" (netEventsSvc.serviceConfig.ExecStart or "")
+        &&
+          netEventsCfg.nixnet.netEvents.rendered.patternsText
+          == "example-routes.service\tlink\twg0\nexample-routes.service\tuplink-addr\t\n"
+        && netEventsCfg.nixnet.netEvents.rendered.untilFlags == "until-current --ignore-dev wg0 --"
+        && lib.hasSuffix "/bin/custom-net-events-until-current" netEventsCfg.nixnet.netEvents.untilCurrent
+        && netEventsCfg.nixnet.netEvents.rendered.active == true
+      )
+      "rendered: ${builtins.toJSON netEventsCfg.nixnet.netEvents.rendered}, serviceConfig: ${builtins.toJSON netEventsSvc.serviceConfig}"
+    )
+    (check "net-events/invalid-service-name-fails-assertion" (builtins.any (
+      a: !a.assertion
+    ) netEventsBadNameCfg.assertions) "serviceName ending in .service was accepted")
+    (check "net-events/empty-pattern-fails-assertion" (builtins.any (
+      a: !a.assertion
+    ) netEventsBadPatternCfg.assertions) "empty pattern string was accepted")
+    (check "net-events/system-manager-defaults-wanted-by" (
+      builtins.all (a: a.assertion) netEventsSysMgrCfg.assertions
+      && netEventsSysMgrCfg.nixnet.netEvents.wantedBy == [ "system-manager.target" ]
+      && netEventsSysMgrCfg.systemd.services.nixnet-net-events.wantedBy == [ "system-manager.target" ]
+    ) "system-manager wantedBy: ${builtins.toJSON netEventsSysMgrCfg.nixnet.netEvents.wantedBy}")
+  ];
+
   allResults =
     kernelModuleResults
     ++ results
@@ -1529,7 +1657,8 @@ let
     ++ sourceResults
     ++ firewallResults
     ++ qosResults
-    ++ yggResults;
+    ++ yggResults
+    ++ netEventsResults;
 
   failed = builtins.filter (r: !r.ok) allResults;
 

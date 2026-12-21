@@ -37,12 +37,14 @@ nothing is compiled here.
 | `nixosModules.wireguard` | Authenticated private dual-stack WireGuard transit. |
 | `nixosModules.yggdrasil-ng` | Closed Yggdrasil-ng mesh node. |
 | `nixosModules.wireless` | Radios, Wi-Fi networks, route metrics and power policy. |
+| `nixosModules.net-events` | Generic netlink event dispatcher wrapping a caller-supplied `netevents` binary. |
 | `systemManagerModules.core` / `.default` | The same core engine for `system-manager`. |
 | `systemManagerModules.cloudflared-provider` | The cloudflared watchdog for `system-manager`. |
 | `systemManagerModules.backend` | Native package-name catalogue for foreign distributions. |
 | `systemManagerModules.wireguard` | The WireGuard transit for `system-manager`. |
 | `systemManagerModules.wireless` | The wireless module for `system-manager` (its primary plane). |
 | `systemManagerModules.yggdrasil-ng` | Closed Yggdrasil-ng mesh node for `system-manager` (with default release packages). |
+| `systemManagerModules.net-events` | Generic netlink event dispatcher for `system-manager`. |
 | `packages.nixnet` / `.default` | `nixnetd` and `nixnetctl`, the released binaries of `cnwk`. |
 | `packages.cygg` | The gateway failover agent, the released binary of `cygg`. |
 | `packages.yggdrasil-ng` | The patched Yggdrasil-ng mesh node and library-mode proxy, the released static binaries of `cygg`. |
@@ -563,6 +565,20 @@ required), `.pathProbe` (null or string, default `null`), and `.gateways`
 (`tcp` or `udp`, default `tcp`), `.ports` (list of ports, required), and
 `.comment` (string, default `""`).
 
+### `nixnet.netEvents` (`modules/net-events.nix`)
+
+| Option | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `nixnet.netEvents.enable` | boolean | `false` | Enable the netlink event dispatcher for network jobs. |
+| `nixnet.netEvents.package` | package | required when enabled | Caller-supplied package providing `bin/netevents`. |
+| `nixnet.netEvents.serviceName` | string | `"nixnet-net-events"` | Base systemd service name (without `.service`) for the resident listener. |
+| `nixnet.netEvents.wantedBy` | list of strings | `[ "system-manager.target" ]` on `system-manager`, else `[ "multi-user.target" ]` | Targets that pull in the resident listener. |
+| `nixnet.netEvents.afterUnits` | list of strings | `[ ]` | Units ordered before the listener (so it stops before undo units on deactivation). |
+| `nixnet.netEvents.ignoreDevices` | list of strings | `[ ]` | Device names passed via `--ignore-dev` to `netevents until-current`. |
+| `nixnet.netEvents.jobs` | attribute set of string lists | `{ }` | Unit name (with suffix) mapped to trigger patterns (`'<kind>'` or `'<kind> <argument>'`). |
+| `nixnet.netEvents.untilCurrent` | string, read-only | rendered | Path to the wrapped `netevents until-current` executable for job `ExecStart` lines. |
+| `nixnet.netEvents.rendered` | attribute set, read-only (internal) | rendered | Plain-data rendering consumed by the checks. |
+
 ### `lib.svcProxyConfig`
 
 `inputs.nixnet.lib.svcProxyConfig` is a pure function, not a module. It takes:
@@ -645,9 +661,11 @@ backend and `networking.networkmanager`/`networking.modemmanager` on NixOS.
 The following modules are exported for NixOS only: `netbird-provider`, `bpftune`,
 `qos`, `overlay`, `mesh-gateway`, `netbird-group-reconcile`,
 `netbird-access-model`, and `ingress`. `wireguard`, `yggdrasil-ng`, `wireless`,
-`cloudflared-provider`, and `backend` are exported for both planes (for
-`yggdrasil-ng`, NixOS-only features such as `ckr.gateway` and `ingestForward`
-are guarded and refused by assertions on `system-manager`).
+`net-events`, `cloudflared-provider`, and `backend` are exported for both planes
+(for `yggdrasil-ng`, NixOS-only features such as `ckr.gateway` and
+`ingestForward` are guarded and refused by assertions on `system-manager`; for
+`net-events`, `wantedBy` defaults to `[ "system-manager.target" ]` on
+`system-manager`).
 
 ## Security
 
@@ -688,8 +706,9 @@ nix build .#nixnet
   handling, mesh-gateway units, overlay rules and assertions, access-model
   assertions, ingress rules, source invariants, firewall rendering (DHCP
   accepts in both directions, derived confinement, table collisions, refusals),
-  QoS rendering, and Yggdrasil-ng rendering. It fails if any individual check
-  fails.
+  QoS rendering, Yggdrasil-ng rendering, and `net-events` rendering (including
+  `system-manager` target defaults and assertions). It fails if any individual
+  check fails.
 - `behaviour-coverage` links the behaviour ids declared in `BEHAVIORS.md` to the
   ids the VM tests claim, and fails on an unaccounted id, a stale waiver, or a
   check naming an undeclared id.
