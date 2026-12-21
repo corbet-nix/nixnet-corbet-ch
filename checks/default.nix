@@ -1818,6 +1818,8 @@ in
 
   stunnel-image = import ./stunnel-image.nix { inherit pkgs stunnelImage; };
 
+  net-events = import ./net-events.nix { inherit pkgs evalModules moduleDir; };
+
   # TEST-1: the id sets on both sides of the contract, compared. Fed the
   # behaviour ids the VM tests actually claim, so a test that is deleted or
   # renamed shows up here as an unwaived behaviour rather than as silence.

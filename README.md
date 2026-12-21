@@ -54,6 +54,7 @@ nothing is compiled here.
 | `lib.svcProxyConfig` | A pure function that renders a split-horizon nginx config and CoreDNS zone. |
 | `lib.stunnelImage` | A pure function that builds the minimal non-root stunnel OCI image. |
 | `checks.<system>.stunnel-image` | Build-time check of the rendered stunnel OCI tarball (manifest, config, and layers). |
+| `checks.<system>.net-events` | Build-time wrapper smoke check for `modules/net-events.nix` (executes both generated wrappers against a stub `netevents` under `env -i`). |
 | `checks.<system>.*` | Eval-time checks, behaviour coverage, and VM tests. |
 | `formatter.<system>` | `nixfmt-rfc-style`. |
 
