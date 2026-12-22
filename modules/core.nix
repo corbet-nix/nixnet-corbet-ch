@@ -194,7 +194,7 @@ let
           type = types.attrsOf types.int;
           default = { };
           example = {
-            "1c:ed:6f:82:14:65" = 90;
+            "00:00:5e:00:53:01" = 90;
           };
           description = ''
             Uplink transports only. Maps the MAC address (`xx:xx:xx:xx:xx:xx`)

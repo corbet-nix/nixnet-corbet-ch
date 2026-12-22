@@ -635,6 +635,25 @@ let
       (lib.hasInfix "live under /var/lib/" coreSrc)
       "did not find the surviving assertion's text in modules/core.nix"
     )
+
+    # An option example is published text: a hardware address in it is the
+    # documentation unicast range of RFC 7042 (00:00:5e:00:53:xx) or the
+    # obvious placeholder, never the address of a real device.
+    (
+      let
+        macs = map builtins.head (
+          builtins.filter builtins.isList (
+            builtins.split "(([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2})" coreSrc
+          )
+        );
+        real = builtins.filter (
+          m: !(lib.hasPrefix "00:00:5e:00:53:" (lib.toLower m) || m == "aa:bb:cc:dd:ee:ff")
+        ) macs;
+      in
+      check "examples/documentation-hardware-addresses-only" (
+        real == [ ]
+      ) "modules/core.nix carries ${toString (builtins.length real)} hardware address(es) outside the documentation range"
+    )
   ];
 
   # ---------------------------------------------------------------------
