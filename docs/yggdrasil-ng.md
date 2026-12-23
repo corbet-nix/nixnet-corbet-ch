@@ -51,12 +51,14 @@ either option explicitly to use a different build).
 `packages.yggdrasil-ng` is the released build of `cygg` (static, so it also runs on a host with
 an old glibc and no Nix; `pkgs/yggdrasil-ng` fetches it by version and checksum). It is
 upstream v0.3.2 at PR #43 (library mode: a userspace TCP/IP stack and the
-`yggdrasil-proxy` binary, no TUN and no root) plus six small patches, each an upstream
+`yggdrasil-proxy` binary, no TUN and no root) plus ten small patches, each an upstream
 candidate (the patches and their notes are in `cygg`): `TCP_NOTSENT_LOWAT` on the peer sockets, an admin API
 that reads a JSON value instead of one line (so yggdrasilctl and yggdrasil-jumper
 work), an admin API that can listen on a unix socket, and the congestion control of the peer sockets by name (`tcpCongestion`, for
 example bbr on a host whose default is cubic), and a 100 ms first redial after a
-long-lived link drops, and a listener of the userspace stack that no longer wedges on one half-open handshake.
+long-lived link drops, a listener of the userspace stack that no longer wedges on one half-open handshake, and four for speed: an allocator, `memcpy` and
+`memmove` of its own in the static builds (musl's are slow), an aligned stack frame in the cipher, and packets that are sealed and opened in place.
+The measurements are in the README of `cygg` ("Speed").
 
 ## What the measurements say (see experiments/009)
 
