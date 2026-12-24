@@ -60,21 +60,28 @@ let
 
   built = map (s: s // { drv = harness.mkTest s; }) specs;
 
-  slugged = builtins.listToAttrs (
-    map (s: {
-      name = "vm-${s.name}";
-      value = s.drv;
-    }) built
-  );
+  # A spec with a `test` boots machines. One that declares only refusals is evaluation and boots none.
+  bootsMachines = s: s ? test;
 
-  aliases = builtins.listToAttrs (
-    lib.concatMap (
-      s:
-      map (b: {
-        name = b;
-        value = s.drv;
-      }) s.behaviours
-    ) built
+  # Each check under its `vm-` name and under the behaviour ids it claims.
+  named =
+    list:
+    builtins.listToAttrs (
+      lib.concatMap (
+        s:
+        map (name: {
+          inherit name;
+          value = s.drv;
+        }) ([ "vm-${s.name}" ] ++ s.behaviours)
+      ) list
+    );
+
+  # The refusal half of a spec that has both, by itself, so that it stays in the checks every run builds.
+  refusalHalves = builtins.listToAttrs (
+    map (s: {
+      name = "refusals-${s.name}";
+      value = harness.mkTest (removeAttrs s [ "test" ]);
+    }) (builtins.filter (s: s ? test && s ? refusals) specs)
   );
 
   covered = lib.concatMap (s: s.behaviours) built;
@@ -87,6 +94,7 @@ in
 assert lib.assertMsg (duplicates == [ ])
   "checks/vm: behaviour id(s) claimed by more than one test: ${lib.concatStringsSep ", " duplicates}";
 {
-  checks = slugged // aliases;
+  gating = named (builtins.filter (s: !bootsMachines s) built) // refusalHalves;
+  onDemand = named (builtins.filter bootsMachines built);
   inherit covered;
 }

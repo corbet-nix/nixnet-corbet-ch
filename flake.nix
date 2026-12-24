@@ -22,6 +22,28 @@
       forAllSystems = lib.genAttrs supportedSystems;
       # the releases hold x86_64 Linux binaries only
       releaseSystems = lib.genAttrs [ "x86_64-linux" ];
+      testsFor =
+        system:
+        import ./checks {
+          pkgs = pkgsFor system;
+          nixpkgs = nixpkgs.outPath;
+          nixnetModule = ./modules/core.nix;
+          nixnetPackageFile = ./pkgs/nixnet/package.nix;
+          dnsreconcilePackageFile = ./pkgs/dnsreconcile/package.nix;
+          yggdrasilNgPackageFile = ./pkgs/yggdrasil-ng/package.nix;
+          cyggPackageFile = ./pkgs/cygg/package.nix;
+          cyggPackage = self.packages.${system}.cygg;
+          stunnelImage = self.lib.stunnelImage;
+          meshGatewayModule = ./modules/mesh-gateway.nix;
+          overlayModule = ./modules/overlay.nix;
+          # The directory, not one path per module: the VM tests declare
+          # which modules they need by FILE NAME and probe for them, so a
+          # test written against the firewall fold-in (rebuild decision 5)
+          # fails by name -- "modules/firewall.nix does not exist" -- rather
+          # than aborting evaluation of every other check on a missing
+          # import.
+          moduleDir = ./modules;
+        };
       pkgsFor = system: import nixpkgs { inherit system; };
     in
     {
@@ -153,6 +175,12 @@
       lib.svcProxyConfig = import ./lib/svc-proxy-config.nix;
       lib.stunnelImage = import ./lib/stunnel-image.nix;
 
+      # The tests that start virtual machines, by their vm-* names (checks/vm; a spec with a `test`). No CI job starts them; a CI run names them as
+      # NOT run (.ci/not-run.sh). By hand, on a machine with /dev/kvm: nix build -L .#NAME
+      lib.checkSets.on-demand = builtins.filter (nixpkgs.lib.hasPrefix "vm-") (
+        builtins.attrNames (testsFor "x86_64-linux").onDemand
+      );
+
       # Two kinds of check, both in ./checks: eval-time assertions on
       # rendered module values, and VM tests (./checks/vm) that boot
       # machines and assert on kernel state -- `ip addr`, `nft list
@@ -162,33 +190,22 @@
       # layer where a bug means the machine is unreachable and therefore
       # unfixable remotely, and none of them were expressible as a
       # rendered-value comparison.
-      #
-      # VM tests need /dev/kvm to run in reasonable time; without it qemu
-      # falls back to emulation rather than failing, so a CI runner
-      # without nested virtualisation makes this output slow, not wrong.
+      # What `nix flake check` builds, here and in CI: everything below except the tests that start virtual
+      # machines. One of those under `gating` fails the evaluation, so none starts by accident.
       checks = releaseSystems (
         system:
-        import ./checks {
-          pkgs = pkgsFor system;
-          nixpkgs = nixpkgs.outPath;
-          nixnetModule = ./modules/core.nix;
-          nixnetPackageFile = ./pkgs/nixnet/package.nix;
-          dnsreconcilePackageFile = ./pkgs/dnsreconcile/package.nix;
-          yggdrasilNgPackageFile = ./pkgs/yggdrasil-ng/package.nix;
-          cyggPackageFile = ./pkgs/cygg/package.nix;
-          cyggPackage = self.packages.${system}.cygg;
-          stunnelImage = self.lib.stunnelImage;
-          meshGatewayModule = ./modules/mesh-gateway.nix;
-          overlayModule = ./modules/overlay.nix;
-          # The directory, not one path per module: the VM tests declare
-          # which modules they need by FILE NAME and probe for them, so a
-          # test written against the firewall fold-in (rebuild decision 5)
-          # fails by name -- "modules/firewall.nix does not exist" -- rather
-          # than aborting evaluation of every other check on a missing
-          # import.
-          moduleDir = ./modules;
-        }
+        builtins.mapAttrs (
+          name: check:
+          if check ? nodes || builtins.elem "kvm" (check.requiredSystemFeatures or [ ]) then
+            throw "the check ${name} starts a virtual machine: put it into checks/vm, which runs on demand only"
+          else
+            check
+        ) (testsFor system).gating
       );
+
+      # Every test by its name. Not under `checks`, because `nix flake check` builds all there is; of this output it
+      # builds nothing.
+      legacyPackages = releaseSystems (system: (testsFor system).gating // (testsFor system).onDemand);
 
       formatter = forAllSystems (system: (pkgsFor system).nixfmt-rfc-style);
     };

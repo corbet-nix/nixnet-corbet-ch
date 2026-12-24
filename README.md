@@ -56,7 +56,8 @@ nothing is compiled here.
 | `lib.stunnelImage` | A pure function that builds the minimal non-root stunnel OCI image. |
 | `checks.<system>.stunnel-image` | Build-time check of the rendered stunnel OCI tarball (manifest, config, and layers). |
 | `checks.<system>.net-events` | Build-time wrapper smoke check for `modules/net-events.nix` (executes both generated wrappers against a stub `netevents` under `env -i`). |
-| `checks.<system>.*` | Eval-time checks, behaviour coverage, and VM tests. |
+| `checks.<system>.*` | Eval-time checks and behaviour coverage; no virtual machine. |
+| `lib.checkSets.on-demand` | The names of the tests that boot a machine. No CI job starts them; each is `legacyPackages.<system>.<name>`. |
 | `formatter.<system>` | `nixfmt-rfc-style`. |
 
 ## Quickstart
@@ -737,9 +738,18 @@ nix build .#nixnet
   `yggdrasil-ckr-failover`, `yggdrasil-ckr-source-binding`,
   `yggdrasil-ckr-mixed-role`, and `yggdrasil-ckr-autofailover`.
 
+The sets that only declare refusals (`vm-qos-refusals`,
+`vm-wireless-backend-boundary`, `vm-wireless-declaration`, and
+`refusals-wireless-secret-handling`, the evaluation half of that test) boot
+nothing and stay in `checks`.
+
 The VM tests boot real kernels and assert on kernel and unit state, including
 reachability from a second node. They need `/dev/kvm` to run quickly; without
-it QEMU falls back to emulation.
+it QEMU falls back to emulation. Those run on demand only: they are not under
+`checks`, `nix flake check` does not start them and no CI job does. CI
+evaluates each one without building it and ends with the list of what was not
+run. Behaviour coverage therefore says which behaviours a test claims, not that
+the test has run.
 
 Run the suite with any of:
 
@@ -747,7 +757,7 @@ Run the suite with any of:
 nix flake check
 nix build .#checks.x86_64-linux.eval-checks
 nix build .#checks.x86_64-linux.behaviour-coverage
-nix build .#checks.x86_64-linux.vm-firewall-reconcile
+nix build -L .#vm-firewall-reconcile   # a VM test, on demand
 ```
 
 The firewall render checks can also be evaluated directly:

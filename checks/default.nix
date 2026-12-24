@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # checks/default.nix
 #
-# The checks output: EVAL-TIME assertions on rendered module values (this
-# file) plus the VM tests in ./vm, which boot machines and assert on what
-# the kernel actually did.
+# Two sets: `gating`, EVAL-TIME assertions on rendered module values (this
+# file), the refusal sets of ./vm and other checks that need no machine, which become the flake's
+# `checks`; and `onDemand`, the VM tests in ./vm, which boot machines and
+# assert on what the kernel actually did, and which no CI job starts.
 #
 # The split is not arbitrary. Eval-time checks answer "what does this
 # module render", and that is all they can answer -- a rendered-ruleset
@@ -1833,19 +1834,26 @@ let
   };
 in
 {
-  eval-checks = evalChecks;
+  # What a CI run builds. No virtual machine in here.
+  gating = {
+    eval-checks = evalChecks;
 
-  stunnel-image = import ./stunnel-image.nix { inherit pkgs stunnelImage; };
+    stunnel-image = import ./stunnel-image.nix { inherit pkgs stunnelImage; };
 
-  net-events = import ./net-events.nix { inherit pkgs evalModules moduleDir; };
+    net-events = import ./net-events.nix { inherit pkgs evalModules moduleDir; };
 
-  # TEST-1: the id sets on both sides of the contract, compared. Fed the
-  # behaviour ids the VM tests actually claim, so a test that is deleted or
-  # renamed shows up here as an unwaived behaviour rather than as silence.
-  behaviour-coverage = import ./coverage.nix {
-    inherit pkgs;
-    behaviorsFile = ../BEHAVIORS.md;
-    inherit (vm) covered;
-  };
+    # TEST-1: the id sets on both sides of the contract, compared. Fed the
+    # behaviour ids the VM tests actually claim, so a test that is deleted or
+    # renamed shows up here as an unwaived behaviour rather than as silence.
+    behaviour-coverage = import ./coverage.nix {
+      inherit pkgs;
+      behaviorsFile = ../BEHAVIORS.md;
+      inherit (vm) covered;
+    };
+  }
+  # the sets of ./vm that boot no machine
+  // vm.gating;
+
+  # The tests that start virtual machines, by their `vm-` name and by the behaviour ids they claim.
+  inherit (vm) onDemand;
 }
-// vm.checks
